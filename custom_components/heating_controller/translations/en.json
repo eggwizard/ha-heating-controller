@@ -15,6 +15,69 @@
       "invalid_source": "Select an available heat-only climate entity with target temperature support. An existing Heating Controller cannot be used as a source.",
       "invalid_temperature": "Temperature must be within the source's range."
     },
-    "abort": { "already_configured": "This climate entity is already managed." }
+    "abort": {
+      "already_configured": "This climate entity is already managed."
+    }
+  },
+  "entity": {
+    "number": {
+      "period": {
+        "name": "Cycle period"
+      },
+      "on_minutes": {
+        "name": "Heating time"
+      },
+      "timer_minutes": {
+        "name": "Timer duration"
+      }
+    },
+    "switch": {
+      "timer": {
+        "name": "Shutdown timer"
+      }
+    },
+    "button": {
+      "stop": {
+        "name": "Stop heating"
+      }
+    },
+    "sensor": {
+      "timer_remaining": {
+        "name": "Timer remaining"
+      },
+      "phase_remaining": {
+        "name": "Phase remaining"
+      },
+      "timer_end": {
+        "name": "Scheduled shutdown"
+      },
+      "phase": {
+        "name": "Heating phase",
+        "state": {
+          "manual": "Manual / unmanaged",
+          "normal": "Normal heating",
+          "heating_window": "Heating window",
+          "resting": "Resting",
+          "stopping": "Stopping"
+        }
+      },
+      "status": {
+        "name": "Controller status",
+        "state": {
+          "manual": "Manual / unmanaged",
+          "matched": "State matched",
+          "waiting_confirmation": "Confirming source state",
+          "unavailable": "Source unavailable",
+          "external_override": "External control",
+          "heat_failed_stopped": "Stopped after failed heating request",
+          "invalid_saved_state": "Invalid saved state",
+          "reconcile_error": "Controller error",
+          "target_outside_source_range": "Target outside source range",
+          "heat_not_confirmed": "Heating not confirmed",
+          "not_confirmed": "State not confirmed",
+          "command_failed": "Command failed"
+        }
+      }
+    }
   }
 }

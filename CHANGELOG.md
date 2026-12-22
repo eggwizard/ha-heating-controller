@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## v0.1.5 — Timer reliability and usability
 
 - Fixed a shutdown timer race: cancelling at or after its deadline now preserves the shutdown intent, even when the next reconciliation has not run yet.
 - Added regression tests for deadline boundaries, cyclic restart prevention, and persistence while the source is unavailable.
+- Translated entity names and enum states (English/Korean); preserved entity IDs and raw state codes.
+- Added a scheduled shutdown timestamp and categorized controller status as diagnostic. Kept the stop button for offline shutdown requests.
 
 ## v0.1.4 — Initial public preview
 

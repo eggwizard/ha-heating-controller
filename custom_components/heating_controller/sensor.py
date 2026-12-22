@@ -1,7 +1,8 @@
 import math
 import time
+from datetime import datetime, timezone
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass
-from homeassistant.const import UnitOfTime
+from homeassistant.const import EntityCategory, UnitOfTime
 from .entity import ControllerEntity
 
 
@@ -10,6 +11,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities([
         Remaining(c, "timer_remaining", "Timer remaining"),
         Remaining(c, "phase_remaining", "Phase remaining"),
+        TimerEnd(c),
         Phase(c),
         Status(c),
     ])
@@ -42,9 +44,32 @@ class Phase(ControllerEntity, SensorEntity):
 
 
 class Status(ControllerEntity, SensorEntity):
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_options = [
+        "manual", "matched", "waiting_confirmation", "unavailable",
+        "external_override", "heat_failed_stopped", "invalid_saved_state",
+        "reconcile_error", "target_outside_source_range", "heat_not_confirmed",
+        "not_confirmed", "command_failed",
+    ]
+
     def __init__(self, controller):
         super().__init__(controller, "status", "Controller status")
 
     @property
     def native_value(self):
         return self.controller.error or self.controller.status
+
+
+class TimerEnd(ControllerEntity, SensorEntity):
+    """Absolute deadline; HA formats the timestamp in the user's time zone."""
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:calendar-clock"
+
+    def __init__(self, controller):
+        super().__init__(controller, "timer_end", "Scheduled shutdown")
+
+    @property
+    def native_value(self):
+        deadline = self.controller.program.deadline
+        return datetime.fromtimestamp(deadline, timezone.utc) if deadline is not None else None

@@ -122,13 +122,19 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
                 NumberMode=types.SimpleNamespace(BOX="box"),
                 NumberDeviceClass=types.SimpleNamespace(DURATION="duration"),
             ),
-            "homeassistant.const": module("homeassistant.const", UnitOfTime=types.SimpleNamespace(MINUTES="min", HOURS="h"), ATTR_TEMPERATURE="temperature"),
+            "homeassistant.components.sensor": module(
+                "homeassistant.components.sensor", SensorEntity=type("SensorEntity", (), {}),
+                SensorDeviceClass=types.SimpleNamespace(DURATION="duration", ENUM="enum", TIMESTAMP="timestamp"),
+            ),
+            "homeassistant.const": module("homeassistant.const", UnitOfTime=types.SimpleNamespace(MINUTES="min", HOURS="h"), ATTR_TEMPERATURE="temperature", EntityCategory=types.SimpleNamespace(DIAGNOSTIC="diagnostic")),
         }
         cls.patch = patch.dict(sys.modules, fake)
         cls.patch.start()
         cls.Controller = importlib.import_module(f"{PKG}.controller").Controller
         cls.TimerHours = importlib.import_module(f"{PKG}.number").TimerHours
         cls.VirtualClimate = importlib.import_module(f"{PKG}.climate").VirtualClimate
+        sensors = importlib.import_module(f"{PKG}.sensor")
+        cls.TimerEnd, cls.Phase, cls.Status = sensors.TimerEnd, sensors.Phase, sensors.Status
         cls.setup_integration = staticmethod(importlib.import_module(f"{PKG}.__init__").async_setup)
 
 
@@ -201,6 +207,34 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
             await number.async_set_native_value(1.25)
         self.assertEqual(number.native_value, 1.5)
         self.assertEqual(self.calls, [])
+
+    async def test_deadline_sensor_is_timezone_aware_and_tracks_actual_deadline(self):
+        from datetime import timezone
+        self.entry.title = "Room"
+        sensor = self.TimerEnd(self.c)
+        self.assertEqual(sensor._attr_unique_id, "test_timer_end")
+        self.assertIsNone(sensor.native_value)
+        await self.c.timer(True)
+        deadline = self.c.program.deadline
+        self.assertEqual(sensor.native_value.tzinfo, timezone.utc)
+        self.assertAlmostEqual(sensor.native_value.timestamp(), deadline, places=5)
+        await self.c.set_minutes("timer_minutes", 30)
+        self.assertAlmostEqual(sensor.native_value.timestamp(), deadline, places=5)
+        await self.c.timer(False)
+        self.assertIsNone(sensor.native_value)
+        self.assertEqual(self.calls, [])
+
+    async def test_status_and_phase_translation_covers_all_values(self):
+        import json
+        self.entry.title = "Room"
+        phase, status = self.Phase(self.c), self.Status(self.c)
+        self.assertEqual(status._attr_entity_category, "diagnostic")
+        self.assertEqual((phase._attr_unique_id, status._attr_unique_id), ("test_phase", "test_status"))
+        for path in (ROOT / "strings.json", ROOT / "translations/en.json", ROOT / "translations/ko.json"):
+            data = json.loads(path.read_text())["entity"]["sensor"]
+            for entity in (phase, status):
+                translated = data[entity._attr_translation_key]["state"]
+                self.assertEqual(set(translated), set(entity._attr_options))
 
     async def test_restore_v010_timer_preserves_active_end(self):
         old = self.c.program.snapshot()

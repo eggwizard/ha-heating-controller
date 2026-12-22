@@ -4,14 +4,14 @@
 
 A Home Assistant virtual heating helper that adds cyclic heating and a shutdown timer to an existing heat-only climate entity. It is intended for systems such as hydronic underfloor heating where users want scheduled heating windows.
 
-**Early preview (v0.1.4).** The initial helper setup and start of cyclic heating were exercised with COMMAX IoT. The current version has automated policy and mocked Home Assistant tests; full live operation, HACS installation, and compatibility with other climate integrations remain to be validated.
+**Early preview (v0.1.5).** Helper setup, cyclic heating and a timer started during an active cycle were exercised with COMMAX IoT. The final shutdown and physical valve operation have not yet been independently verified. The current version has automated policy and mocked Home Assistant tests; full live operation, HACS installation, and compatibility with other climate integrations remain to be validated.
 
 ## Features
 
 - Normal heating and cyclic heating presets.
 - Configurable cycle period (default 60 min) and heating window (default 10 min).
 - Independent shutdown timer, 0.5–24 hours in 0.5-hour increments (default 2 hours).
-- Remaining phase/timer time, controller status and stop button.
+- Remaining phase/timer time, scheduled shutdown timestamp, translated controller status and stop button.
 - Persisted program and deadline, state reconciliation, limited command retries.
 - Four state-aware entity pictures for off, normal heat, cyclic heat and cyclic rest.
 - No MQTT, separate daemon, device-specific protocol, or extra Python packages.
@@ -58,6 +58,7 @@ Copy the repository's `custom_components/heating_controller/` directory into you
 | Shutdown timer | Start heating (or keep its current program) and schedule shutdown; switching it off cancels only the timer |
 | Stop heating | Cancel the timer/program and request Off |
 | Status and remaining time | Observe reconciliation, phase and time remaining |
+| Scheduled shutdown | Absolute timer deadline in the local time zone; unknown when no timer is active |
 
 A 60-minute cycle with a 10-minute heating window allows the underlying thermostat to heat for 10 minutes, then requests Off for 50 minutes. The thermostat continues to regulate its own temperature; a heating window is not proof of active heat delivery. Changing the timer duration does not change an already active deadline.
 

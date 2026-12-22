@@ -11,7 +11,12 @@ class ControllerEntity(Entity):
     def __init__(self, controller, key, name):
         self.controller = controller
         self._attr_unique_id = f"{controller.entry.entry_id}_{key}"
-        self._attr_name = name
+        # The climate is the main entity; all secondary entities use HA's
+        # translated names. Existing registry IDs and user aliases stay intact.
+        if name is None:
+            self._attr_name = None
+        else:
+            self._attr_translation_key = key
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, controller.entry.entry_id)},
             name=controller.entry.title,
