@@ -47,7 +47,7 @@ class Status(ControllerEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_options = [
-        "manual", "matched", "waiting_confirmation", "unavailable",
+        "manual", "matched", "waiting_confirmation", "checking_override", "unavailable",
         "external_override", "heat_failed_stopped", "invalid_saved_state",
         "reconcile_error", "target_outside_source_range", "heat_not_confirmed",
         "not_confirmed", "command_failed",

@@ -11,7 +11,10 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.helpers.storage import Store
 
-from .const import DOMAIN, CONF_SOURCE, CONF_TARGET, TICK_SECONDS, RETRY_SECONDS, COMMAND_TIMEOUT
+from .const import (
+    DOMAIN, CONF_SOURCE, CONF_TARGET, TICK_SECONDS, RETRY_SECONDS,
+    COMMAND_TIMEOUT, OVERRIDE_CONFIRM_SECONDS,
+)
 from .scheduler import Program, next_command
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,6 +44,12 @@ class Controller:
         self.attempt_count = 0
         self.failure_latched = False
         self.external_override = False
+        # A reported mode reversal is not necessarily a physical user action.
+        # Keep the program and deadline intact while observing the source.
+        self.override_expected = None
+        self.override_since = 0.0
+        self.override_report = None
+        self.override_reason = None
         self.off_guard_until = 0.0
         self.stable = None
         self.status = "manual"
@@ -99,14 +108,96 @@ class Controller:
         data = await self.store.async_load()
         if data is not None:
             try:
-                restored = Program.from_snapshot(data)
+                snapshot = dict(data)
+                expected = snapshot.pop("override_expected", None)
+                restored = Program.from_snapshot(snapshot)
+                if expected is not None and (
+                    expected not in ("off", "heat") or restored.mode != "heat"
+                ):
+                    raise ValueError("Invalid saved override check")
                 self.program = restored
+                if expected is not None:
+                    # Do not silently resume heating across a reload while a
+                    # potentially manual OFF is still being investigated.
+                    self.override_expected = expected
+                    self.override_since = time.monotonic()
+                    self.override_report = getattr(self.source, "last_reported", None)
+                    self.status = "checking_override"
             except (TypeError, ValueError):
                 _LOGGER.error("Invalid persisted heating program for %s; no commands will be sent", self.source_id)
                 self.error = "invalid_saved_state"
 
     async def save(self):
-        await self.store.async_save(self.program.snapshot())
+        snapshot = self.program.snapshot()
+        if self.override_expected is not None:
+            snapshot["override_expected"] = self.override_expected
+        await self.store.async_save(snapshot)
+
+    def clear_override_check(self):
+        self.override_expected = None
+        self.override_since = 0.0
+        self.override_report = None
+
+    async def check_override(self, desired, actual, actual_target, tolerance):
+        """Return True while control must be withheld or has been released."""
+        if self.override_expected is None:
+            if self.stable != (desired, desired) or self.pending is not None or actual == desired:
+                return False
+            self.override_expected = desired
+            self.override_since = time.monotonic()
+            self.override_report = getattr(self.source, "last_reported", None)
+            self.stable = None
+            await self.save()
+            _LOGGER.info(
+                "%s: checking reported mode reversal (expected=%s, observed=%s, phase=%s)",
+                self.source_id, desired, actual, self.program.phase(time.time()),
+            )
+
+        expected = self.override_expected
+        elapsed = time.monotonic() - self.override_since
+        # A transient HEAT report can carry the old OFF setpoint. Do not
+        # turn that into a corrective temperature command during recovery.
+        target_matches = expected == "off" or (
+            actual_target is not None and abs(actual_target - self.target) <= tolerance
+        )
+        if desired == expected and actual == expected and target_matches:
+            # No new command, timer start or cycle anchor change is needed.
+            self.clear_override_check()
+            self.override_reason = None
+            await self.save()
+            _LOGGER.info("%s: source mode recovered after %.1fs; program retained", self.source_id, elapsed)
+            return False
+
+        # Do not let a phase boundary silently authorize heating after a
+        # possible manual OFF (or suppress a possible manual HEAT).
+        if desired != expected or elapsed >= OVERRIDE_CONFIRM_SECONDS:
+            if desired != expected:
+                reason = "phase_changed_during_check"
+            elif actual == expected and not target_matches:
+                reason = "recovery_target_conflict"
+            else:
+                reason = "persistent_mode_conflict"
+            report = getattr(self.source, "last_reported", None)
+            fresh = report is not None and self.override_report is not None and report > self.override_report
+            if reason == "persistent_mode_conflict" and not fresh:
+                reason = "no_new_source_report"
+            self.override_reason = reason
+            self.program.release()
+            self.clear_override_check()
+            self.stable = None
+            self.external_override = True
+            self.status = "external_override"
+            await self.save()
+            _LOGGER.warning(
+                "%s: released program after mode conflict (reason=%s, expected=%s, observed=%s, "
+                "desired=%s, elapsed=%.1fs, newer_report=%s); possible external control, timer cancelled",
+                self.source_id, reason, expected, actual, desired, elapsed, fresh,
+            )
+            return True
+
+        # Observe passively: never countermand a potential external action.
+        self.status = "checking_override"
+        return True
 
     @callback
     def subscribe(self, writer):
@@ -148,19 +239,24 @@ class Controller:
         # Unload/reload is not an OFF request. User must explicitly stop before removal.
         self.listeners.clear()
 
-    async def change(self, mutate):
+    async def change(self, mutate, *, take_control=False):
         """Persist intent before making changes to hardware."""
         async with self.lock:
             previous = self.program.snapshot()
+            previous_check = (self.override_expected, self.override_since, self.override_report)
             try:
                 mutate(self.program, time.time())
                 self.program.validate()
+                if take_control or self.program.mode != "heat":
+                    self.clear_override_check()
                 await self.save()
             except (ValueError, TypeError) as exc:
                 self.program = Program(**previous)
+                self.override_expected, self.override_since, self.override_report = previous_check
                 raise HomeAssistantError(str(exc)) from exc
             except Exception:
                 self.program = Program(**previous)
+                self.override_expected, self.override_since, self.override_report = previous_check
                 raise
             # A new user command can supersede a previous desired state.
             # Keep existing retry timestamp to avoid back-to-back bus writes.
@@ -168,6 +264,7 @@ class Controller:
             self.error = None
             self.failure_latched = False
             self.external_override = False
+            self.override_reason = None
             self.attempt_count = 0
             self.request()
             self.notify()
@@ -184,7 +281,7 @@ class Controller:
             raise HomeAssistantError("Source thermostat is unavailable")
         if mode not in ("heat", "off"):
             raise HomeAssistantError("Only heat and off are supported")
-        await self.change(lambda p, now: self.takeover(p, now) if mode == "heat" else p.stop())
+        await self.change(lambda p, now: self.takeover(p, now) if mode == "heat" else p.stop(), take_control=True)
 
     async def set_target(self, target, mode=None):
         target = numeric(target)
@@ -206,7 +303,7 @@ class Controller:
             raise HomeAssistantError("Source thermostat is unavailable")
         if mode not in (None, "heat", "off"):
             raise HomeAssistantError("Unsupported HVAC mode")
-        await self.change(mutate)
+        await self.change(mutate, take_control=mode is not None)
 
     async def set_preset(self, preset):
         def mutate(p, now):
@@ -228,7 +325,7 @@ class Controller:
                 p.start_timer(now)
             else:
                 p.cancel_timer(now)
-        await self.change(mutate)
+        await self.change(mutate, take_control=enabled)
 
     async def run(self):
         while not self.closed:
@@ -247,10 +344,12 @@ class Controller:
     async def reconcile(self):
         now = time.time()
         if self.program.expire(now):
+            self.clear_override_check()
             await self.save()
             self.stable = None
         desired = self.program.desired(now)
         if desired is None:
+            self.clear_override_check()
             self.pending = self.stable = None
             self.status = ("heat_failed_stopped" if self.failure_latched else "external_override" if self.external_override else "manual") if self.available else "unavailable"
             return
@@ -266,9 +365,14 @@ class Controller:
             self.failure_latched = True
             self.error = "target_outside_source_range"
             self.program.stop()
+            self.clear_override_check()
+            self.stable = None
             await self.save()
             desired = "off"
         tolerance = self.temp_step / 10
+        # Explicit stop and an expired timer bypass conflict observation.
+        if self.program.mode == "heat" and await self.check_override(desired, actual, actual_target, tolerance):
+            return
         command = next_command(desired, target, actual, actual_target, tolerance)
         # A prior HEAT request may still arrive even if OFF is observed now.
         # Supersede it explicitly and keep an OFF confirmation guard.
@@ -278,18 +382,9 @@ class Controller:
         if desired == "off" and command is None and time.monotonic() < self.off_guard_until:
             self.status = "waiting_confirmation"
             return
-        # Detect a mode change after the source had settled at the same desired
-        # mode. Release control rather than undoing a physical wallpad action.
-        # A phase boundary, just-issued command or startup is not an override.
+        # A settled source temperature change can still be adopted.
         if self.stable is not None and self.pending is None:
             old_desired, old_actual = self.stable
-            if old_desired == desired and old_actual != actual and old_actual == old_desired:
-                self.program.release()
-                await self.save()
-                self.stable = None
-                self.external_override = True
-                self.status = "external_override"
-                return
             if old_desired == desired == actual == "heat" and actual_target is not None:
                 # A settled source temperature changed outside our controller.
                 # Adopt the value rather than fighting a wallpad temperature edit.

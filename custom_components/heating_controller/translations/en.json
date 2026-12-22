@@ -68,6 +68,7 @@
           "matched": "State matched",
           "waiting_confirmation": "Confirming source state",
           "unavailable": "Source unavailable",
+          "checking_override": "Checking source mode conflict",
           "external_override": "External control",
           "heat_failed_stopped": "Stopped after failed heating request",
           "invalid_saved_state": "Invalid saved state",

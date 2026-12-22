@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.2 — Tolerate transient source mode conflicts
+
+- Observe unexpected reversals of an already matched source mode for up to 60 seconds before releasing control. Preserve the active deadline and cycle anchor if the expected mode returns; do not send commands while checking.
+- Prioritize explicit stop and shutdown expiry over the check. If a conflict persists or a cycle boundary is reached while it is unresolved, release control conservatively rather than automatically reheat. Persist an outstanding check across reloads.
+- Expose a checking status, conflict reason and diagnostics; a source conflict is not proof of manual control. Add regression tests for a COMMAX-like OFF → HEAT → OFF state rollback, external OFF, restart, unavailable source and deadline/phase boundaries.
+- No entity ID changes. The reported incident is reproduced with mocked state changes; live COMMAX validation is still required.
+
 ## v0.2.1 — Automatic dashboard module registration
 
 - Register the bundled card through HA frontend APIs when the first virtual heating helper loads; remove the registration after the last helper unloads.

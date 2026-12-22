@@ -68,6 +68,7 @@
           "matched": "제어 상태 일치",
           "waiting_confirmation": "원본 상태 확인 중",
           "unavailable": "원본 연결 불가",
+          "checking_override": "원본 상태 불일치 확인 중",
           "external_override": "외부 제어 감지",
           "heat_failed_stopped": "난방 요청 실패로 정지",
           "invalid_saved_state": "저장 상태 오류",

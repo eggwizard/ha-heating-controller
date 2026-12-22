@@ -8,7 +8,7 @@ const TEXT = {
     next: "Next transition", off: "Off", heating_window: "Heating window",
     resting: "Resting", manual: "Manual / unmanaged", stopping: "Stopping",
     unavailable: "Source unavailable", matched: "Source state matched",
-    waiting_confirmation: "Confirming source state", external_override: "External control",
+    waiting_confirmation: "Confirming source state", checking_override: "Checking source mode conflict", external_override: "External control",
     heat_failed_stopped: "Stopped after failed heating request", invalid_saved_state: "Invalid saved state",
     target_outside_source_range: "Target outside source range", reconcile_error: "Controller error",
     heat_not_confirmed: "Heating not confirmed", not_confirmed: "State not confirmed",
@@ -29,7 +29,7 @@ const TEXT = {
     next: "다음 전환까지", off: "꺼짐", heating_window: "난방 허용 구간",
     resting: "휴지 중", manual: "수동 / 제어 해제", stopping: "정지 처리 중",
     unavailable: "원본 연결 불가", matched: "제어 상태 일치",
-    waiting_confirmation: "원본 상태 확인 중", external_override: "외부 제어 감지",
+    waiting_confirmation: "원본 상태 확인 중", checking_override: "원본 상태 불일치 확인 중", external_override: "외부 제어 감지",
     heat_failed_stopped: "난방 요청 실패로 정지", invalid_saved_state: "저장 상태 오류",
     target_outside_source_range: "지원 온도 범위 초과", reconcile_error: "제어기 오류",
     heat_not_confirmed: "난방 확인 실패", not_confirmed: "상태 확인 실패",
@@ -255,7 +255,7 @@ class HeatingControllerCard extends HTMLElement {
     this.$("end").textContent = deadlineText(this._related("timer_end"),hass);
     this.$("status").textContent = w[a.command_error || status] || a.command_error || status || "—";
     this.$("source").textContent = w.source + ": " + (a.source_hvac_mode === "heat" ? w.source_heat : a.source_hvac_mode === "off" ? w.source_off : w.unavailable);
-    const warning = a.command_error || (["unavailable","external_override","heat_failed_stopped","command_failed","not_confirmed"].includes(status) ? status : "");
+    const warning = a.command_error || (["unavailable","checking_override","external_override","heat_failed_stopped","command_failed","not_confirmed"].includes(status) ? status : "");
     const missing = valid && ["period","on_minutes","timer_minutes","timer"].some(key=>!this._related(key));
     const notice = this._error || (this._busy ? w.pending : "") || (!valid ? w.missing : "") || (warning ? w[warning] || warning : "") || (missing ? w.incomplete : "");
     this.$("notice").textContent = notice; this.$("notice").hidden = !notice;

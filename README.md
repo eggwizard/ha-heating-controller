@@ -4,7 +4,7 @@
 
 A Home Assistant virtual heating helper that adds cyclic heating and a shutdown timer to an existing heat-only climate entity. It is intended for systems such as hydronic underfloor heating where users want scheduled heating windows.
 
-**Early preview (v0.2.1).** Helper setup, cyclic heating and a timer started during an active cycle were exercised with COMMAX IoT. The final shutdown and physical valve operation have not yet been independently verified. The current version has automated policy and mocked Home Assistant tests; full live operation, HACS installation, and compatibility with other climate integrations remain to be validated.
+**Early preview (v0.2.2).** Helper setup, cyclic heating and a timer started during an active cycle were exercised with COMMAX IoT. The final shutdown and physical valve operation have not yet been independently verified. The current version has automated policy and mocked Home Assistant tests; full live operation, HACS installation, and compatibility with other climate integrations remain to be validated.
 
 ## Features
 
@@ -102,7 +102,9 @@ These selects use the same scheduler and validation as the number/preset control
 - This is a scheduling layer, not a hardware thermostat, safety cutoff, or overheat protection.
 - When HA, a cloud integration, or the device is unavailable, even a shutdown command may not reach the heater. Keep the source thermostat and safety limits enabled, and verify physical operation.
 - On restart the program reconciles against the current time, prioritizing an expired shutdown deadline; it does not replay all missed transitions.
-- A stable external mode change can relinquish a managed program. Changes during command delays or transition boundaries may not be distinguishable.
+- An unexpected mode reversal after a matched state initiates a passive check for up to 60 seconds. The original deadline and cycle anchor are preserved if the source recovers in the same phase (including the expected setpoint in a HEAT window); no commands are sent during the check. The status is `checking_override`.
+- Persistent or unresolved conflicts at a phase boundary release control rather than automatically turn heating back on. Even a cached mismatch that cannot be confirmed with another report is treated conservatively. A source conflict is not proof of manual control; `override_reason` and HA logs describe why control was released. An outstanding check is persisted across reloads (the observation interval restarts). Explicit heating requests can take over; explicit stop and timer expiry take precedence.
+- A source temperature-only edit still follows the existing setpoint-adoption rule. Changes during command delays or transition boundaries may not be distinguishable. To reliably stop a managed program, use its virtual climate Off or Stop heating; an already-off source during a rest period may not change state.
 - An acknowledged HA state may be optimistic. Verify actual operation during initial tests.
 - Test one room while present before wider use. Stop heating and verify the source is off before unloading or removing this integration.
 

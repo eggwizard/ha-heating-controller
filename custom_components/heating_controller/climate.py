@@ -104,6 +104,7 @@ class VirtualClimate(ControllerEntity, ClimateEntity):
             "managed": c.program.mode is not None,
             "controller_status": c.status,
             "command_error": c.error,
+            "override_reason": c.override_reason,
             "controller_entities": controls,
         }
 

@@ -7,6 +7,7 @@ import sys
 import time
 import types
 import unittest
+from datetime import datetime, timezone
 from enum import IntFlag, StrEnum
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -34,6 +35,7 @@ class FakeStore:
 class FakeState:
     def __init__(self, state="off", target=5):
         self.state = state
+        self.last_reported = datetime.now(timezone.utc)
         self.attributes = {
             "temperature": target, "target_temp_step": 1,
             "min_temp": 5, "max_temp": 40, "current_temperature": 20,
@@ -465,15 +467,235 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.c.program.mode, "off")
 
-    async def test_external_off_releases_session_when_settled(self):
+    async def start_test_cycle(self, clock):
+        await self.c.set_preset("cyclic")
+        await self.c.set_minutes("period", 30)
+        await self.c.set_minutes("on_minutes", 5)
+        await self.c.set_minutes("timer_minutes", 600)
         await self.c.timer(True)
         await self.c.reconcile()
         await self.c.reconcile()
-        self.hass.states["climate.room"] = FakeState("off")
-        await self.c.reconcile()
-        self.assertIsNone(self.c.program.mode)
-        self.assertIsNone(self.c.program.deadline)
-        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.c.status, "matched")
+        return self.c.program.anchor, self.c.program.deadline
+
+    def reported(self, mode, target, clock):
+        state = FakeState(mode, target)
+        state.last_reported = datetime.fromtimestamp(clock.now, timezone.utc)
+        self.hass.states["climate.room"] = state
+
+    async def test_rest_transition_cloud_rollback_preserves_cycle_and_timer(self):
+        # Reported OFF is optimistic; a cloud refresh briefly reports HEAT
+        # with the OFF setpoint (5°C), then settles again after 30s.
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            anchor, deadline = await self.start_test_cycle(clock)
+            clock.now += 300
+            await self.c.reconcile()
+            await self.c.reconcile()
+            self.assertEqual(self.c.actual, "off")
+            self.reported("heat", 5, clock)
+            await self.c.reconcile()
+            self.assertEqual(self.c.status, "checking_override")
+            self.assertEqual(self.c.store.data["override_expected"], "off")
+            self.assertEqual(self.c.display_mode, "heat")
+            self.assertEqual(self.c.target, 21)
+            self.assertEqual(len(self.calls), 2)
+            clock.now += 30
+            self.reported("off", 5, clock)
+            await self.c.reconcile()
+            self.assertEqual(self.c.status, "matched")
+            self.assertIsNone(self.c.override_expected)
+            self.assertNotIn("override_expected", self.c.store.data)
+            self.assertEqual((self.c.program.anchor, self.c.program.deadline), (anchor, deadline))
+            self.assertEqual(self.c.target, 21)
+            clock.now = anchor + 1800
+            await self.c.reconcile()
+            self.assertEqual([call[2]["hvac_mode"] for call in self.calls], ["heat", "off", "heat"])
+            self.assertEqual(self.c.program.deadline, deadline)
+
+    async def test_external_off_releases_session_only_after_confirmation_window(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            await self.c.timer(True)
+            await self.c.reconcile()
+            await self.c.reconcile()
+            deadline = self.c.program.deadline
+            self.reported("off", 5, clock)
+            await self.c.reconcile()
+            self.assertEqual(self.c.status, "checking_override")
+            self.assertEqual(self.c.program.deadline, deadline)
+            clock.now += 59
+            await self.c.reconcile()
+            self.assertEqual(self.c.program.mode, "heat")
+            self.assertEqual(len(self.calls), 1)
+            clock.now += 1
+            self.reported("off", 5, clock)
+            with self.assertLogs(level="WARNING"):
+                await self.c.reconcile()
+            self.assertEqual(self.c.status, "external_override")
+            self.assertEqual(self.c.override_reason, "persistent_mode_conflict")
+            self.assertIsNone(self.c.program.mode)
+            self.assertIsNone(self.c.program.deadline)
+            self.assertEqual(len(self.calls), 1)
+
+    async def test_transient_off_during_heat_never_resends_heat(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            anchor, deadline = await self.start_test_cycle(clock)
+            clock.now += 30
+            self.reported("off", 5, clock)
+            await self.c.reconcile()
+            self.assertEqual(self.c.status, "checking_override")
+            # A settings-only edit must not turn a suspect manual OFF into HEAT.
+            await self.c.set_minutes("timer_minutes", 120)
+            await self.c.reconcile()
+            self.assertEqual(len(self.calls), 1)
+            clock.now += 25
+            self.reported("heat", 21, clock)
+            await self.c.reconcile()
+            self.assertEqual(self.c.status, "matched")
+            self.assertEqual((self.c.program.anchor, self.c.program.deadline), (anchor, deadline))
+            self.assertEqual(len(self.calls), 1)
+
+    async def test_recovery_heat_with_stale_off_setpoint_does_not_send_temperature(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            _, deadline = await self.start_test_cycle(clock)
+            clock.now += 10
+            self.reported("off", 5, clock)
+            await self.c.reconcile()
+            clock.now += 15
+            self.reported("heat", 5, clock)
+            await self.c.reconcile()
+            self.assertEqual(self.c.status, "checking_override")
+            self.assertEqual(self.c.target, 21)
+            self.assertEqual(len(self.calls), 1)
+            clock.now += 15
+            self.reported("heat", 21, clock)
+            await self.c.reconcile()
+            self.assertEqual(self.c.status, "matched")
+            self.assertEqual(self.c.program.deadline, deadline)
+            self.assertEqual(len(self.calls), 1)
+
+    async def test_explicit_heat_can_take_back_control_during_check(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            anchor, deadline = await self.start_test_cycle(clock)
+            clock.now += 10
+            self.reported("off", 5, clock)
+            await self.c.reconcile()
+            await self.c.set_mode("heat")
+            await self.c.reconcile()
+            await self.c.reconcile()
+            self.assertEqual(self.c.status, "matched")
+            self.assertEqual(self.c.actual, "heat")
+            self.assertEqual((self.c.program.anchor, self.c.program.deadline), (anchor, deadline))
+            self.assertNotIn("override_expected", self.c.store.data)
+            self.assertEqual(len(self.calls), 2)
+
+    async def test_unresolved_conflict_at_phase_boundary_does_not_reheat(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            anchor, _ = await self.start_test_cycle(clock)
+            clock.now = anchor + 295
+            self.reported("off", 5, clock)
+            await self.c.reconcile()
+            clock.now = anchor + 300
+            with self.assertLogs(level="WARNING"):
+                await self.c.reconcile()
+            self.assertEqual(self.c.override_reason, "phase_changed_during_check")
+            clock.now = anchor + 1800
+            await self.c.reconcile()
+            self.assertEqual(len(self.calls), 1)
+            self.assertIsNone(self.c.program.deadline)
+
+    async def test_deadline_overrides_check_and_stops_source(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            anchor, _ = await self.start_test_cycle(clock)
+            clock.now = anchor + 300
+            await self.c.reconcile()
+            await self.c.reconcile()
+            self.c.program.deadline = clock.now + 15
+            self.reported("heat", 5, clock)
+            await self.c.reconcile()
+            self.assertEqual(self.c.status, "checking_override")
+            clock.now += 15
+            await self.c.reconcile()
+            await self.c.reconcile()
+            self.assertEqual(self.c.actual, "off")
+            self.assertEqual(self.calls[-1][2]["hvac_mode"], "off")
+            self.assertIsNone(self.c.program.deadline)
+            self.assertIsNone(self.c.override_expected)
+            self.assertNotIn("override_expected", self.c.store.data)
+
+    async def test_explicit_stop_overrides_check(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            anchor, _ = await self.start_test_cycle(clock)
+            clock.now = anchor + 300
+            await self.c.reconcile()
+            await self.c.reconcile()
+            self.reported("heat", 5, clock)
+            await self.c.reconcile()
+            await self.c.set_mode("off")
+            await self.c.reconcile()
+            await self.c.reconcile()
+            self.assertEqual(self.c.actual, "off")
+            self.assertIsNone(self.c.program.mode)
+            self.assertIsNone(self.c.override_expected)
+            self.assertEqual(len(self.calls), 3)
+
+    async def test_reload_during_conflict_does_not_reheat(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            _, deadline = await self.start_test_cycle(clock)
+            self.reported("off", 5, clock)
+            await self.c.reconcile()
+            restored = self.Controller(self.hass, self.entry)
+            restored.store.data = self.c.store.data
+            await restored.load()
+            await restored.reconcile()
+            self.assertEqual(restored.status, "checking_override")
+            self.assertEqual(restored.program.deadline, deadline)
+            clock.now += 61
+            with self.assertLogs(level="WARNING"):
+                await restored.reconcile()
+            self.assertEqual(restored.override_reason, "no_new_source_report")
+            self.assertIsNone(restored.program.mode)
+            self.assertEqual(len(self.calls), 1)
+
+    async def test_source_unavailable_during_conflict_preserves_check(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            _, deadline = await self.start_test_cycle(clock)
+            self.reported("off", 5, clock)
+            await self.c.reconcile()
+            self.reported("unavailable", 5, clock)
+            await self.c.reconcile()
+            self.assertEqual(self.c.status, "unavailable")
+            self.assertEqual(self.c.override_expected, "heat")
+            self.assertEqual(self.c.program.deadline, deadline)
+            clock.now += 20
+            self.reported("off", 5, clock)
+            await self.c.reconcile()
+            self.assertEqual(self.c.status, "checking_override")
+            self.assertEqual(len(self.calls), 1)
+            clock.now += 20
+            self.reported("heat", 21, clock)
+            await self.c.reconcile()
+            self.assertEqual(self.c.status, "matched")
+            self.assertEqual(self.c.program.deadline, deadline)
 
     async def test_failed_heat_bounded_and_off_supersedes(self):
         self.hass.services.apply = False
