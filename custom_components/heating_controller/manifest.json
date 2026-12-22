@@ -1,17 +1,17 @@
 {
   "domain": "heating_controller",
   "name": "Heating Controller",
-  "version": "0.1.4",
-  "config_flow": true,
-  "integration_type": "helper",
-  "iot_class": "local_push",
-  "documentation": "https://github.com/eggwizard/ha-heating-controller",
-  "requirements": [],
   "codeowners": [
     "@eggwizard"
   ],
+  "config_flow": true,
   "dependencies": [
     "http"
   ],
-  "issue_tracker": "https://github.com/eggwizard/ha-heating-controller/issues"
+  "documentation": "https://github.com/eggwizard/ha-heating-controller",
+  "integration_type": "helper",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/eggwizard/ha-heating-controller/issues",
+  "requirements": [],
+  "version": "0.1.4"
 }
