@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.3 — Restore persistent dashboard card resources
+
+- Register the card in the actual Lovelace storage resource collection instead of the global frontend extra-module list. Recreate a missing resource and update an existing relative module in place with the installed version.
+- Keep the resource across helper reloads and only remove exact duplicate relative modules after the current resource is present. Do not edit YAML or dashboards; YAML resources remain manually managed.
+- Add regression tests for missing resources, updates, repeated setup, failure recovery and preservation of unrelated resources. No heating control or entity ID changes. Live HA frontend validation is still required.
+
 ## v0.2.2 — Tolerate transient source mode conflicts
 
 - Observe unexpected reversals of an already matched source mode for up to 60 seconds before releasing control. Preserve the active deadline and cycle anchor if the expected mode returns; do not send commands while checking.

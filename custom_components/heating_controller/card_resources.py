@@ -1,18 +1,17 @@
-"""Manage the bundled dashboard module, independently of heating control."""
+"""Maintain the bundled card as a persistent Lovelace module resource."""
 
 import asyncio
 import logging
 from urllib.parse import urlsplit
 
-from homeassistant.components.frontend import add_extra_js_url, remove_extra_js_url
 from homeassistant.components.lovelace import LOVELACE_DATA, MODE_STORAGE
 
 _LOGGER = logging.getLogger(__name__)
 CARD_RESOURCE_PATH = "/heating_controller/frontend/heating-controller-card.js"
 
 
-def _is_legacy_resource(item: dict) -> bool:
-    """Match only our own relative module URL, with any old cache query."""
+def _is_card_resource(item: dict) -> bool:
+    """Match only our own relative module URL, with any cache query."""
     if item.get("type") != "module" or not isinstance(item.get("url"), str):
         return False
     try:
@@ -28,73 +27,71 @@ def _is_legacy_resource(item: dict) -> bool:
 
 
 class CardResources:
-    """Register one versioned module while at least one helper is loaded."""
+    """Ensure one versioned Lovelace resource per HA run, not per helper."""
 
     def __init__(self, hass, version: str) -> None:
         self.hass = hass
         self.url = f"{CARD_RESOURCE_PATH}?v={version}"
-        self._entries: set[str] = set()
         self._registered = False
         self._lock = asyncio.Lock()
 
-    async def async_acquire(self, entry_id: str) -> None:
-        """Register on the first successful helper setup."""
+    async def async_ensure_registered(self) -> None:
+        """Register after a successful helper setup; retry on later setups."""
         async with self._lock:
-            if not self._entries:
-                try:
-                    await self._async_register()
-                except Exception:
-                    _LOGGER.warning(
-                        "Could not register Heating Controller dashboard module",
-                        exc_info=True,
-                    )
-            self._entries.add(entry_id)
-
-    async def async_release(self, entry_id: str) -> None:
-        """Remove only our registration when the last helper unloads."""
-        async with self._lock:
-            self._entries.discard(entry_id)
-            if not self._entries and self._registered:
-                try:
-                    remove_extra_js_url(self.hass, self.url)
-                except Exception:
-                    _LOGGER.warning("Could not unregister dashboard module", exc_info=True)
-                else:
-                    self._registered = False
-
-    async def _async_register(self) -> None:
-        """Migrate UI-managed legacy resources without editing dashboards/YAML."""
-        lovelace = self.hass.data.get(LOVELACE_DATA)
-        legacy = []
-        if lovelace is not None:
-            try:
-                # The storage collection is lazy-loaded by HA.
-                await lovelace.resources.async_get_info()
-                legacy = [
-                    item for item in lovelace.resources.async_items()
-                    if _is_legacy_resource(item)
-                ]
-            except Exception:
-                # A frontend migration issue must never stop heating control.
-                _LOGGER.warning("Could not inspect legacy card resources", exc_info=True)
-
-            if legacy and lovelace.resource_mode != MODE_STORAGE:
-                _LOGGER.warning(
-                    "Heating Controller card is already listed in YAML resources; "
-                    "remove that entry and restart to enable automatic versioned loading"
-                )
+            if self._registered:
                 return
-
-        # Register first so the previous resource is not removed without a replacement.
-        add_extra_js_url(self.hass, self.url)
-        self._registered = True
-        for item in legacy:
             try:
-                await lovelace.resources.async_delete_item(item["id"])
+                self._registered = await self._async_register()
             except Exception:
                 _LOGGER.warning(
-                    "Could not migrate legacy Heating Controller resource %s; "
-                    "remove it manually after checking the card",
-                    item.get("url"),
+                    "Could not register Heating Controller dashboard resource; "
+                    "add %s as a JavaScript module in Dashboard Resources if needed",
+                    self.url,
                     exc_info=True,
                 )
+
+    async def _async_register(self) -> bool:
+        """Use HA's resource collection; never edit YAML or dashboard cards."""
+        lovelace = self.hass.data.get(LOVELACE_DATA)
+        if lovelace is None:
+            _LOGGER.warning("Dashboard resources unavailable; add %s manually", self.url)
+            return False
+        resources = lovelace.resources
+        await resources.async_get_info()
+        matches = [item for item in resources.async_items() if _is_card_resource(item)]
+
+        if lovelace.resource_mode != MODE_STORAGE:
+            if not any(item["url"] == self.url for item in matches):
+                _LOGGER.warning(
+                    "Dashboard resources are managed in YAML; configure %s "
+                    "as a module in lovelace.resources", self.url
+                )
+            return True
+
+        # Keep the existing resource ID whenever possible. Do not replace the
+        # persistent resource with a global frontend extra-module registration.
+        keep = next((item for item in matches if item["url"] == self.url), None)
+        if keep is None:
+            if matches:
+                keep = await resources.async_update_item(
+                    matches[0]["id"], {"url": self.url, "res_type": "module"}
+                )
+            else:
+                keep = await resources.async_create_item(
+                    {"url": self.url, "res_type": "module"}
+                )
+
+        # Only clean exact duplicate relative modules after a replacement is
+        # in place. Preserve unrelated, absolute-URL and non-module resources.
+        for item in matches:
+            if item["id"] == keep["id"]:
+                continue
+            try:
+                await resources.async_delete_item(item["id"])
+            except Exception:
+                _LOGGER.warning(
+                    "Could not remove duplicate Heating Controller resource %s",
+                    item["url"],
+                    exc_info=True,
+                )
+        return True
