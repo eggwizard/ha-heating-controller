@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "가상 난방 제어기",
+        "description": "기존 난방 전용 Climate 엔티티를 선택합니다. 설치만으로 난방 명령을 보내지 않습니다. HA에서 사용하는 온도 단위로 시작 목표 온도를 지정하세요.",
+        "data": {
+          "name": "방 / 제어기 이름",
+          "source_entity": "기존 난방 엔티티",
+          "initial_target": "초기 희망 온도"
+        }
+      }
+    },
+    "error": {
+      "invalid_source": "사용 가능한 난방 전용 엔티티(켜기/끄기 및 목표 온도 지원)를 선택하세요. 가상 난방 제어기는 대상으로 선택할 수 없습니다.",
+      "invalid_temperature": "원본의 온도 설정 범위 내 값이어야 합니다."
+    },
+    "abort": { "already_configured": "이미 등록한 난방 엔티티입니다." }
+  }
+}

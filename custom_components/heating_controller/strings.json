@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Virtual heating controller",
+        "description": "Select an existing heat-only climate entity. No heating command is sent during setup. Choose a target temperature in your Home Assistant temperature unit.",
+        "data": {
+          "name": "Room / controller name",
+          "source_entity": "Original climate entity",
+          "initial_target": "Initial target temperature"
+        }
+      }
+    },
+    "error": {
+      "invalid_source": "Select an available heat-only climate entity with target temperature support. An existing Heating Controller cannot be used as a source.",
+      "invalid_temperature": "Temperature must be within the source's range."
+    },
+    "abort": { "already_configured": "This climate entity is already managed." }
+  }
+}

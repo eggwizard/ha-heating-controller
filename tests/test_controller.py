@@ -1,0 +1,347 @@
+"""Run real controller logic with small HA API doubles (not HA integration tests)."""
+import asyncio
+import copy
+import importlib
+import pathlib
+import sys
+import time
+import types
+import unittest
+from enum import IntFlag, StrEnum
+from unittest.mock import patch
+
+ROOT = pathlib.Path(__file__).resolve().parents[1] / "custom_components/heating_controller"
+PKG = "hc_test_adapter"
+
+
+def module(name, **attributes):
+    obj = types.ModuleType(name)
+    obj.__dict__.update(attributes)
+    return obj
+
+
+class FakeStore:
+    def __init__(self, *_):
+        self.data = None
+
+    async def async_save(self, data):
+        self.data = copy.deepcopy(data)
+
+    async def async_load(self):
+        return copy.deepcopy(self.data)
+
+
+class FakeState:
+    def __init__(self, state="off", target=5):
+        self.state = state
+        self.attributes = {
+            "temperature": target, "target_temp_step": 1,
+            "min_temp": 5, "max_temp": 40, "current_temperature": 20,
+        }
+
+
+class FakeServices:
+    def __init__(self, states):
+        self.states = states
+        self.calls = []
+        self.apply = True
+        self.fail = False
+
+    async def async_call(self, domain, service, data, blocking):
+        self.calls.append((domain, service, dict(data), blocking))
+        if self.fail:
+            raise RuntimeError("mock failure")
+        if not self.apply:
+            return
+        state = self.states[data["entity_id"]]
+        state.state = data.get("hvac_mode", state.state)
+        if state.state == "off":
+            state.attributes["temperature"] = 5
+        elif "temperature" in data:
+            state.attributes["temperature"] = data["temperature"]
+
+
+class FakeHVACMode(StrEnum):
+    HEAT = "heat"
+    OFF = "off"
+
+
+class FakeHVACAction(StrEnum):
+    OFF = "off"
+    IDLE = "idle"
+    HEATING = "heating"
+
+
+class FakeClimateFeature(IntFlag):
+    TARGET_TEMPERATURE = 1
+    PRESET_MODE = 2
+    TURN_ON = 4
+    TURN_OFF = 8
+
+
+class FakeHass:
+    def __init__(self):
+        self.states = {"climate.room": FakeState()}
+        self.services = FakeServices(self.states)
+        self.config = types.SimpleNamespace(units=types.SimpleNamespace(temperature_unit="°C"))
+        self.registered_paths = []
+        self.http = types.SimpleNamespace(async_register_static_paths=self.register_paths)
+
+    async def register_paths(self, paths):
+        self.registered_paths.extend(paths)
+
+
+class ControllerTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        fake = {
+            PKG: module(PKG, __path__=[str(ROOT)]),
+            "homeassistant": module("homeassistant", __path__=[]),
+            "homeassistant.core": module("homeassistant.core", callback=lambda fn: fn, HomeAssistant=FakeHass),
+            "homeassistant.config_entries": module("homeassistant.config_entries", ConfigEntry=object),
+            "homeassistant.exceptions": module("homeassistant.exceptions", HomeAssistantError=RuntimeError),
+            "homeassistant.helpers": module("homeassistant.helpers", __path__=[]),
+            "homeassistant.helpers.entity_registry": module("homeassistant.helpers.entity_registry", async_get=lambda hass: types.SimpleNamespace(entities={})),
+            "homeassistant.helpers.event": module("homeassistant.helpers.event", async_track_state_change_event=lambda *a: lambda: None, async_track_time_interval=lambda *a: lambda: None),
+            "homeassistant.helpers.storage": module("homeassistant.helpers.storage", Store=FakeStore),
+            "homeassistant.helpers.entity": module("homeassistant.helpers.entity", Entity=type("Entity", (), {})),
+            "homeassistant.helpers.device_registry": module("homeassistant.helpers.device_registry", DeviceInfo=dict),
+            "homeassistant.components": module("homeassistant.components", __path__=[]),
+            "homeassistant.components.http": module(
+                "homeassistant.components.http",
+                StaticPathConfig=lambda url_path, path, cache_headers: types.SimpleNamespace(
+                    url_path=url_path, path=path, cache_headers=cache_headers),
+            ),
+            "homeassistant.components.climate": module(
+                "homeassistant.components.climate", ClimateEntity=type("ClimateEntity", (), {}),
+                ClimateEntityFeature=FakeClimateFeature,
+                HVACMode=FakeHVACMode, HVACAction=FakeHVACAction,
+            ),
+            "homeassistant.components.number": module(
+                "homeassistant.components.number", NumberEntity=type("NumberEntity", (), {}),
+                NumberMode=types.SimpleNamespace(BOX="box"),
+                NumberDeviceClass=types.SimpleNamespace(DURATION="duration"),
+            ),
+            "homeassistant.const": module("homeassistant.const", UnitOfTime=types.SimpleNamespace(MINUTES="min", HOURS="h"), ATTR_TEMPERATURE="temperature"),
+        }
+        cls.patch = patch.dict(sys.modules, fake)
+        cls.patch.start()
+        cls.Controller = importlib.import_module(f"{PKG}.controller").Controller
+        cls.TimerHours = importlib.import_module(f"{PKG}.number").TimerHours
+        cls.VirtualClimate = importlib.import_module(f"{PKG}.climate").VirtualClimate
+        cls.setup_integration = staticmethod(importlib.import_module(f"{PKG}.__init__").async_setup)
+
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.patch.stop()
+
+    def setUp(self):
+        self.hass = FakeHass()
+        self.entry = types.SimpleNamespace(entry_id="test", unique_id="climate.room", data={"source_entity": "climate.room", "initial_target": 21})
+        self.c = self.Controller(self.hass, self.entry)
+
+    @property
+    def calls(self):
+        return self.hass.services.calls
+
+    async def test_state_pictures_match_live_source_and_active_cycle(self):
+        self.entry.title = "Room"
+        e = self.VirtualClimate(self.c)
+        self.assertEqual(e._attr_unique_id, "test_climate")
+        self.assertTrue(e.entity_picture.endswith("/off.png"))
+        await self.c.set_mode("heat")
+        # Don't report the command as successful before the source shows heat.
+        self.assertTrue(e.entity_picture.endswith("/off.png"))
+        await self.c.reconcile()
+        self.assertTrue(e.entity_picture.endswith("/heat.png"))
+        await self.c.set_preset("cyclic")
+        self.assertTrue(e.entity_picture.endswith("/cycle_heat.png"))
+        self.c.program.anchor = time.time() - 20*60
+        # Still shows heat if the original source has not stopped yet.
+        self.assertTrue(e.entity_picture.endswith("/cycle_heat.png"))
+        await self.c.reconcile()
+        self.assertTrue(e.entity_picture.endswith("/cycle_rest.png"))
+        self.assertEqual(self.c.display_mode, "heat")
+        await self.c.set_mode("off")
+        self.assertTrue(e.entity_picture.endswith("/off.png"))
+        self.hass.states["climate.room"] = FakeState("unavailable")
+        self.assertIsNone(e.entity_picture)
+
+    async def test_icon_asset_route(self):
+        self.assertTrue(await self.setup_integration(self.hass, {}))
+        self.assertEqual(len(self.hass.registered_paths), 1)
+        route = self.hass.registered_paths[0]
+        self.assertEqual(route.url_path, "/heating_controller/state_icons/v0.1.3")
+        folder = pathlib.Path(route.path)
+        self.assertEqual(folder, ROOT / "state_icons")
+        self.assertEqual({p.name for p in folder.iterdir()}, {
+            "off.png", "heat.png", "cycle_heat.png", "cycle_rest.png"})
+        import struct
+        for p in folder.iterdir():
+            data = p.read_bytes()
+            self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(struct.unpack(">II", data[16:24]), (256, 256))
+        self.assertTrue(route.cache_headers)
+
+    async def test_timer_number_hours_preserves_unique_id(self):
+        self.entry.title = "Room"
+        number = self.TimerHours(self.c)
+        self.assertEqual(number._attr_unique_id, "test_timer_minutes")
+        self.assertEqual(number._attr_native_unit_of_measurement, "h")
+        self.assertEqual(number._attr_native_step, 0.5)
+        self.assertEqual(number._attr_native_min_value, 0.5)
+        self.assertEqual(number._attr_native_max_value, 24)
+        self.assertEqual(number.native_value, 2)
+        await number.async_set_native_value(1.5)
+        self.assertEqual(self.c.program.timer_minutes, 90)
+        self.assertEqual(self.c.store.data["timer_minutes"], 90)
+        self.assertEqual(number.native_value, 1.5)
+        with self.assertRaises(RuntimeError):
+            await number.async_set_native_value(1.25)
+        self.assertEqual(number.native_value, 1.5)
+        self.assertEqual(self.calls, [])
+
+    async def test_restore_v010_timer_preserves_active_end(self):
+        old = self.c.program.snapshot()
+        old.update(timer_minutes=45, on_minutes=15, mode="heat", anchor=100, deadline=2800)
+        self.c.store.data = old
+        await self.c.load()
+        self.assertEqual(self.c.program.timer_minutes, 30)
+        self.assertEqual(self.c.program.deadline, 2800)
+        self.assertEqual(self.c.program.on_minutes, 15)
+        self.assertEqual(self.calls, [])
+
+    async def test_install_and_passive_does_not_turn_off_current_heat(self):
+        self.hass.states["climate.room"] = FakeState("heat", 23)
+        await self.c.load()
+        await self.c.reconcile()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.c.display_mode, "heat")
+
+    async def test_setpoint_while_off_saved_not_sent(self):
+        await self.c.set_target(24)
+        await self.c.reconcile()
+        self.assertEqual(self.calls, [])
+        await self.c.set_mode("heat")
+        await self.c.reconcile()
+        self.assertEqual(self.calls[0][2]["temperature"], 24)
+        self.assertEqual(self.calls[0][2]["hvac_mode"], "heat")
+        await self.c.reconcile()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.c.status, "matched")
+
+    async def test_start_cycle_preserves_existing_heat_setpoint(self):
+        self.hass.states["climate.room"] = FakeState("heat", 23)
+        await self.c.set_preset("cyclic")
+        await self.c.reconcile()
+        self.assertEqual(self.c.target, 23)
+        self.assertEqual(self.calls, [])
+
+    async def test_cycle_rest_and_restart(self):
+        await self.c.set_preset("cyclic")
+        await self.c.set_mode("heat")
+        await self.c.reconcile()
+        await self.c.reconcile()
+        self.c.program.anchor = time.time() - 20*60
+        await self.c.save()
+        new = self.Controller(self.hass, self.entry)
+        new.store.data = self.c.store.data
+        await new.load()
+        await new.reconcile()
+        self.assertEqual(self.calls[-1][2]["hvac_mode"], "off")
+        self.assertEqual(new.display_mode, "heat")
+
+    async def test_expired_timer_while_offline_persist_and_stop_after_return(self):
+        await self.c.timer(True)
+        await self.c.reconcile()
+        await self.c.reconcile()
+        self.c.program.deadline = time.time() - 1
+        self.hass.states["climate.room"] = FakeState("unavailable")
+        await self.c.reconcile()
+        self.assertEqual(self.c.program.mode, "off")
+        self.assertEqual(self.c.store.data["mode"], "off")
+        self.assertEqual(len(self.calls), 1)
+        self.hass.states["climate.room"] = FakeState("heat", 21)
+        await self.c.reconcile()
+        self.assertEqual(self.calls[-1][2]["hvac_mode"], "off")
+        await self.c.reconcile()
+        self.assertIsNone(self.c.program.mode)
+
+    async def test_unavailable_never_sends_heat_or_initiates_timer(self):
+        self.hass.states["climate.room"] = FakeState("unavailable")
+        with self.assertRaises(RuntimeError):
+            await self.c.timer(True)
+        await self.c.set_mode("off")
+        await self.c.reconcile()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.c.program.mode, "off")
+
+    async def test_external_off_releases_session_when_settled(self):
+        await self.c.timer(True)
+        await self.c.reconcile()
+        await self.c.reconcile()
+        self.hass.states["climate.room"] = FakeState("off")
+        await self.c.reconcile()
+        self.assertIsNone(self.c.program.mode)
+        self.assertIsNone(self.c.program.deadline)
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_failed_heat_bounded_and_off_supersedes(self):
+        self.hass.services.apply = False
+        await self.c.set_mode("heat")
+        await self.c.reconcile()
+        # Back-to-back reconcile is throttled.
+        await self.c.reconcile()
+        self.assertEqual(len(self.calls), 1)
+        for _ in range(3):
+            self.c.last_attempt = time.monotonic() - 100
+            await self.c.reconcile()
+        self.assertEqual(self.c.program.mode, "off")
+        self.assertEqual(len(self.calls), 3)
+        await self.c.reconcile()
+        self.assertEqual(self.calls[-1][2]["hvac_mode"], "off")
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(self.c.error, "heat_not_confirmed")
+
+    async def test_pending_heat_then_stop_issues_off_even_if_reports_off(self):
+        self.hass.services.apply = False
+        await self.c.set_mode("heat")
+        await self.c.reconcile()
+        await self.c.set_mode("off")
+        await self.c.reconcile()
+        self.assertEqual(self.calls[-1][2]["hvac_mode"], "off")
+        self.assertIsNotNone(self.c.program.mode)
+        await self.c.reconcile()
+        self.assertEqual(self.c.program.mode, "off")
+        self.c.off_guard_until = 0
+        await self.c.reconcile()
+        self.assertIsNone(self.c.program.mode)
+
+    async def test_never_uses_off_target_to_overwrite_desired_target(self):
+        await self.c.set_target(25)
+        await self.c.set_mode("heat")
+        await self.c.reconcile()
+        await self.c.reconcile()
+        await self.c.set_mode("off")
+        await self.c.reconcile()
+        await self.c.reconcile()
+        self.assertEqual(self.c.program.target, 25)
+
+    async def test_invalid_saved_state_passive(self):
+        self.c.store.data = {"target": 21, "mode": "heat", "preset": "cyclic"}
+        await self.c.load()
+        await self.c.reconcile()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.c.error, "invalid_saved_state")
+
+    async def test_external_setpoint_adopted_without_resetting_timer(self):
+        await self.c.timer(True)
+        await self.c.reconcile()
+        await self.c.reconcile()
+        deadline = self.c.program.deadline
+        self.hass.states["climate.room"].attributes["temperature"] = 22
+        await self.c.reconcile()
+        self.assertEqual(self.c.program.target, 22)
+        self.assertEqual(self.c.program.deadline, deadline)
+        self.assertEqual(len(self.calls), 1)
