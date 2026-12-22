@@ -4,7 +4,7 @@
 
 A Home Assistant virtual heating helper that adds cyclic heating and a shutdown timer to an existing heat-only climate entity. It is intended for systems such as hydronic underfloor heating where users want scheduled heating windows.
 
-**Early preview (v0.2.2).** Helper setup, cyclic heating and a timer started during an active cycle were exercised with COMMAX IoT. The final shutdown and physical valve operation have not yet been independently verified. The current version has automated policy and mocked Home Assistant tests; full live operation, HACS installation, and compatibility with other climate integrations remain to be validated.
+**Early preview (v0.2.3).** Helper setup, cyclic heating and a timer started during an active cycle were exercised with COMMAX IoT. The final shutdown and physical valve operation have not yet been independently verified. The current version has automated policy and mocked Home Assistant tests; full live operation, HACS installation, and compatibility with other climate integrations remain to be validated.
 
 ## Features
 
@@ -73,9 +73,9 @@ show_entity_picture: true
 
 Replace the example with the actual virtual climate ID.
 
-## Optional dashboard card (v0.2.1)
+## Optional dashboard card
 
-After installing or updating and restarting HA, make sure at least one Heating Controller helper is configured and loaded. Refresh the browser or reopen the HA app. The integration automatically registers its bundled JavaScript module with the installed version in the URL; **there is no manual resource registration or version editing** for a normal installation.
+After installing or updating and restarting HA, make sure at least one Heating Controller helper is configured and loaded. Refresh the browser or reopen the HA app. Starting with v0.2.3, the integration automatically creates or updates its bundled JavaScript module in the Lovelace resource collection (storage mode), using the installed version in the URL. **There is no manual resource registration or version editing** for a normal storage-mode installation.
 
 Add the **Heating Controller** card using the card picker, or use YAML:
 
@@ -86,7 +86,7 @@ entity: climate.bedroom_virtual_heating
 
 Choose the virtual climate, not the original thermostat. The card finds related controls automatically, including renamed entities. The standard entities and dashboard remain usable without this card.
 
-**Upgrading from v0.2.0:** UI-managed module resources with the exact relative card path are removed after automatic registration succeeds; existing cards and other resources are not modified. It is normal for the card to no longer appear in the Resources list. If a legacy entry uses an absolute URL, remove it manually after verifying the card loads. If you explicitly manage Lovelace resources in YAML, remove the old card URL from YAML and restart to enable automatic versioned registration; the integration does not edit YAML. On rollback to v0.2.0, add `/heating_controller/frontend/heating-controller-card.js?v=0.2.0` as a JavaScript module again.
+**Upgrading or recovering a missing card:** An existing relative module resource is updated in place and a missing one is restored. The resource should now be visible under Settings → Dashboards → Resources as `/heating_controller/frontend/heating-controller-card.js?v=0.2.3` (JavaScript module). It persists across helper reloads. Other resources and existing dashboard cards are not modified. Refresh the browser or reopen the app after the update; if necessary, manually add this one resource. For an absolute-URL duplicate, remove it manually only after checking the replacement. If you manage resources in YAML, add or update the same URL under `lovelace.resources` with `type: module`; the integration never edits YAML. If uninstalling the integration, remove its card and resource manually; on rollback to v0.2.0, adjust the URL version to 0.2.0.
 
 The optional card is translated in English and Korean and uses the HA theme. It displays source-reported state, not measured heat delivery. Its controls use standard HA services; timer duration changes affect the next timer, not an active deadline.
 

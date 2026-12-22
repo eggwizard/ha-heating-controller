@@ -10,6 +10,7 @@ import unittest
 from datetime import datetime, timezone
 from enum import IntFlag, StrEnum
 from unittest.mock import AsyncMock, Mock, patch
+from test_card_resources import FakeResources
 
 ROOT = pathlib.Path(__file__).resolve().parents[1] / "custom_components/heating_controller"
 PKG = "hc_test_adapter"
@@ -83,8 +84,9 @@ class FakeClimateFeature(IntFlag):
 
 class FakeHass:
     def __init__(self):
-        self.data = {}
-        self.extra_urls = set()
+        self.resources = FakeResources()
+        self.data = {"lovelace": types.SimpleNamespace(
+            resources=self.resources, resource_mode="storage")}
         self.states = {"climate.room": FakeState()}
         self.services = FakeServices(self.states)
         self.config = types.SimpleNamespace(units=types.SimpleNamespace(temperature_unit="°C"))
@@ -119,11 +121,6 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
             "homeassistant.helpers.entity": module("homeassistant.helpers.entity", Entity=type("Entity", (), {})),
             "homeassistant.helpers.device_registry": module("homeassistant.helpers.device_registry", DeviceInfo=dict),
             "homeassistant.components": module("homeassistant.components", __path__=[]),
-            "homeassistant.components.frontend": module(
-                "homeassistant.components.frontend",
-                add_extra_js_url=lambda hass, url: hass.extra_urls.add(url),
-                remove_extra_js_url=lambda hass, url: hass.extra_urls.discard(url),
-            ),
             "homeassistant.components.lovelace": module(
                 "homeassistant.components.lovelace", LOVELACE_DATA="lovelace", MODE_STORAGE="storage",
             ),
@@ -227,7 +224,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_integration_registers_card_for_successfully_loaded_entries(self):
         self.assertTrue(await self.setup_integration(self.hass, {}))
-        self.assertFalse(self.hass.extra_urls)
+        self.assertFalse(self.hass.resources.items)
         self.hass.config_entries = types.SimpleNamespace(
             async_forward_entry_setups=AsyncMock(),
             async_unload_platforms=AsyncMock(return_value=True),
@@ -245,18 +242,19 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
             "/heating_controller/frontend/heating-controller-card.js?v="
             + (await fake_get_integration(self.hass, "heating_controller")).version
         }
-        self.assertEqual(self.hass.extra_urls, expected)
+        self.assertEqual({i["url"] for i in self.hass.resources.items}, expected)
         one.start.assert_called_once()
         two.start.assert_called_once()
         self.hass.config_entries.async_unload_platforms.return_value = False
         self.assertFalse(await self.integration.async_unload_entry(self.hass, self.entry))
-        self.assertEqual(self.hass.extra_urls, expected)
+        self.assertEqual({i["url"] for i in self.hass.resources.items}, expected)
         one.close.assert_not_awaited()
         self.hass.config_entries.async_unload_platforms.return_value = True
         self.assertTrue(await self.integration.async_unload_entry(self.hass, self.entry))
-        self.assertEqual(self.hass.extra_urls, expected)
+        self.assertEqual({i["url"] for i in self.hass.resources.items}, expected)
         self.assertTrue(await self.integration.async_unload_entry(self.hass, other))
-        self.assertFalse(self.hass.extra_urls)
+        self.assertEqual({i["url"] for i in self.hass.resources.items}, expected)
+        self.assertEqual(len(self.hass.resources.created), 1)
         one.close.assert_awaited_once()
         two.close.assert_awaited_once()
 

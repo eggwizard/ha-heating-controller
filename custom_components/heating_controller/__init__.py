@@ -36,7 +36,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.runtime_data = controller
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     controller.start()
-    await hass.data[DOMAIN].async_acquire(entry.entry_id)
+    await hass.data[DOMAIN].async_ensure_registered()
     return True
 
 
@@ -44,5 +44,4 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
     await entry.runtime_data.close()
-    await hass.data[DOMAIN].async_release(entry.entry_id)
     return True
