@@ -88,6 +88,12 @@ class Program:
         self.heat(now)
         self.deadline = now + self.timer_minutes * 60
 
+    def cancel_timer(self, now):
+        # Once the deadline has passed, cancellation must not erase the
+        # shutdown intent before reconciliation has had a chance to run.
+        if not self.expire(now):
+            self.deadline = None
+
     def expire(self, now):
         if self.deadline is not None and now >= self.deadline:
             self.stop()

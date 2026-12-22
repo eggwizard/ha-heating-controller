@@ -227,7 +227,7 @@ class Controller:
                 self.takeover(p, now)
                 p.start_timer(now)
             else:
-                p.deadline = None
+                p.cancel_timer(now)
         await self.change(mutate)
 
     async def run(self):

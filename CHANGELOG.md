@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fixed a shutdown timer race: cancelling at or after its deadline now preserves the shutdown intent, even when the next reconciliation has not run yet.
+- Added regression tests for deadline boundaries, cyclic restart prevention, and persistence while the source is unavailable.
+
 ## v0.1.4 — Initial public preview
 
 - Public repository documentation and HACS metadata.

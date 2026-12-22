@@ -113,8 +113,22 @@ class SchedulerTests(unittest.TestCase):
     def test_cancel_timer_leaves_cycle(self):
         p = Program(21, preset="cyclic")
         p.start_timer(100)
-        p.deadline = None
+        p.cancel_timer(7299)
+        self.assertEqual(p.anchor, 100)
+        self.assertIsNone(p.deadline)
         self.assertEqual(p.desired(7300), "heat")
+
+    def test_cancel_timer_at_or_after_expiry_stops_program(self):
+        for preset in ("normal", "cyclic"):
+            for offset in (0, 1):
+                with self.subTest(preset=preset, offset=offset):
+                    p = Program(21, preset=preset, timer_minutes=60)
+                    p.start_timer(100)
+                    p.cancel_timer(3700 + offset)
+                    self.assertEqual(p.mode, "off")
+                    self.assertIsNone(p.anchor)
+                    self.assertIsNone(p.deadline)
+                    self.assertEqual(p.desired(7300), "off")
 
     def test_change_timer_duration_does_not_restart(self):
         p = Program(21)

@@ -268,6 +268,52 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         await self.c.reconcile()
         self.assertIsNone(self.c.program.mode)
 
+    async def test_cyclic_timer_cancel_after_expiry_cannot_restart_cycle(self):
+        # Last observed phase was resting; deadline and next heating
+        # window coincide. Cancel arrives before the next reconcile tick.
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            await self.c.set_preset("cyclic")
+            await self.c.set_minutes("timer_minutes", 60)
+            await self.c.timer(True)
+            await self.c.reconcile()
+            await self.c.reconcile()
+            clock.now += 600
+            await self.c.reconcile()
+            await self.c.reconcile()
+            self.assertEqual(self.c.actual, "off")
+            clock.now = self.c.program.deadline + 1
+            await self.c.timer(False)
+            self.assertEqual(self.c.store.data["mode"], "off")
+            await self.c.reconcile()
+            clock.now += 3600
+            await self.c.reconcile()
+            self.assertEqual(self.c.actual, "off")
+            self.assertIsNone(self.c.program.mode)
+            self.assertEqual([call[2]["hvac_mode"] for call in self.calls], ["heat", "off"])
+
+    async def test_timer_cancel_at_expiry_persists_stop_even_if_source_unavailable(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            await self.c.timer(True)
+            await self.c.reconcile()
+            await self.c.reconcile()
+            clock.now = self.c.program.deadline
+            self.hass.states["climate.room"] = FakeState("unavailable")
+            await self.c.timer(False)
+            await self.c.reconcile()
+            self.assertEqual(self.c.store.data["mode"], "off")
+            restored = self.Controller(self.hass, self.entry)
+            restored.store.data = self.c.store.data
+            await restored.load()
+            self.hass.states["climate.room"] = FakeState("heat", 21)
+            await restored.reconcile()
+            await restored.reconcile()
+            self.assertEqual(restored.actual, "off")
+            self.assertIsNone(restored.program.mode)
+
     async def test_unavailable_never_sends_heat_or_initiates_timer(self):
         self.hass.states["climate.room"] = FakeState("unavailable")
         with self.assertRaises(RuntimeError):
