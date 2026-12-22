@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.1 — Automatic dashboard module registration
+
+- Register the bundled card through HA frontend APIs when the first virtual heating helper loads; remove the registration after the last helper unloads.
+- Use the installed manifest version for cache refresh after upgrades.
+- Migrate exact relative legacy UI module resources after registering the replacement; preserve other resources and dashboard configurations. Leave explicit YAML resources untouched.
+- No changes to heating policies, timers, entity IDs, or card controls. Added mocked lifecycle and migration regression tests.
+
 ## v0.2.0 — Dashboard and optional voice controls
 
 - Added an optional mobile-friendly Lovelace card with temperature, heating mode, cycle settings, phase, shutdown timer and scheduled deadline.
