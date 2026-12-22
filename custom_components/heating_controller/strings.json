@@ -78,6 +78,24 @@
           "command_failed": "Command failed"
         }
       }
+    },
+    "select": {
+      "voice_preset": {
+        "name": "Heating mode options",
+        "state": {
+          "normal": "Normal",
+          "cyclic": "Cyclic"
+        }
+      },
+      "voice_period": {
+        "name": "Cycle period options"
+      },
+      "voice_on_minutes": {
+        "name": "Heating time options"
+      },
+      "voice_timer_minutes": {
+        "name": "Timer duration options"
+      }
     }
   }
 }

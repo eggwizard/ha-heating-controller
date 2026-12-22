@@ -85,6 +85,7 @@ class FakeHass:
         self.services = FakeServices(self.states)
         self.config = types.SimpleNamespace(units=types.SimpleNamespace(temperature_unit="°C"))
         self.registered_paths = []
+        self.registry = types.SimpleNamespace(entities={}, async_get_entity_id=lambda *args: None)
         self.http = types.SimpleNamespace(async_register_static_paths=self.register_paths)
 
     async def register_paths(self, paths):
@@ -101,7 +102,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
             "homeassistant.config_entries": module("homeassistant.config_entries", ConfigEntry=object),
             "homeassistant.exceptions": module("homeassistant.exceptions", HomeAssistantError=RuntimeError),
             "homeassistant.helpers": module("homeassistant.helpers", __path__=[]),
-            "homeassistant.helpers.entity_registry": module("homeassistant.helpers.entity_registry", async_get=lambda hass: types.SimpleNamespace(entities={})),
+            "homeassistant.helpers.entity_registry": module("homeassistant.helpers.entity_registry", async_get=lambda hass: hass.registry),
             "homeassistant.helpers.event": module("homeassistant.helpers.event", async_track_state_change_event=lambda *a: lambda: None, async_track_time_interval=lambda *a: lambda: None),
             "homeassistant.helpers.storage": module("homeassistant.helpers.storage", Store=FakeStore),
             "homeassistant.helpers.entity": module("homeassistant.helpers.entity", Entity=type("Entity", (), {})),
@@ -126,6 +127,11 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
                 "homeassistant.components.sensor", SensorEntity=type("SensorEntity", (), {}),
                 SensorDeviceClass=types.SimpleNamespace(DURATION="duration", ENUM="enum", TIMESTAMP="timestamp"),
             ),
+            "homeassistant.components.select": module(
+                "homeassistant.components.select", SelectEntity=type("SelectEntity", (), {
+                    "options": property(lambda self: self._attr_options),
+                }),
+            ),
             "homeassistant.const": module("homeassistant.const", UnitOfTime=types.SimpleNamespace(MINUTES="min", HOURS="h"), ATTR_TEMPERATURE="temperature", EntityCategory=types.SimpleNamespace(DIAGNOSTIC="diagnostic")),
         }
         cls.patch = patch.dict(sys.modules, fake)
@@ -135,6 +141,8 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         cls.VirtualClimate = importlib.import_module(f"{PKG}.climate").VirtualClimate
         sensors = importlib.import_module(f"{PKG}.sensor")
         cls.TimerEnd, cls.Phase, cls.Status = sensors.TimerEnd, sensors.Phase, sensors.Status
+        selects = importlib.import_module(f"{PKG}.select")
+        cls.PresetSelect, cls.MinutesSelect = selects.PresetSelect, selects.MinutesSelect
         cls.setup_integration = staticmethod(importlib.import_module(f"{PKG}.__init__").async_setup)
 
 
@@ -176,7 +184,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_icon_asset_route(self):
         self.assertTrue(await self.setup_integration(self.hass, {}))
-        self.assertEqual(len(self.hass.registered_paths), 1)
+        self.assertEqual(len(self.hass.registered_paths), 2)
         route = self.hass.registered_paths[0]
         self.assertEqual(route.url_path, "/heating_controller/state_icons/v0.1.3")
         folder = pathlib.Path(route.path)
@@ -189,6 +197,50 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
             self.assertEqual(struct.unpack(">II", data[16:24]), (256, 256))
         self.assertTrue(route.cache_headers)
+        card = self.hass.registered_paths[1]
+        self.assertEqual(card.url_path, "/heating_controller/frontend/heating-controller-card.js")
+        self.assertTrue(pathlib.Path(card.path).is_file())
+        self.assertFalse(card.cache_headers)
+
+    async def test_card_entity_mapping_resolves_renamed_registry_ids(self):
+        self.entry.title = "Room"
+        mappings = {
+            ("number", "heating_controller", "test_period"): "number.renamed_cycle",
+            ("sensor", "heating_controller", "test_timer_end"): "sensor.renamed_deadline",
+            ("button", "heating_controller", "test_stop"): "button.renamed_stop",
+        }
+        self.hass.registry.async_get_entity_id = lambda *args: mappings.get(args)
+        climate = self.VirtualClimate(self.c)
+        self.assertEqual(climate.extra_state_attributes["controller_entities"], {
+            "period": "number.renamed_cycle", "timer_end": "sensor.renamed_deadline", "stop": "button.renamed_stop",
+        })
+        self.assertEqual(climate.extra_state_attributes["source_entity"], "climate.room")
+
+    async def test_voice_options_are_opt_in_and_share_native_program(self):
+        self.entry.title = "Room"
+        mode = self.PresetSelect(self.c)
+        period = self.MinutesSelect(self.c, "period", "Period", (15, 30, 60))
+        heating = self.MinutesSelect(self.c, "on_minutes", "Time", (5, 10, 15, 60))
+        timer = self.MinutesSelect(self.c, "timer_minutes", "Timer", (30, 60, 120))
+        self.assertTrue(all(not item._attr_entity_registry_enabled_default for item in (mode, period, heating, timer)))
+        await mode.async_select_option("cyclic")
+        await period.async_select_option("30 min")
+        await heating.async_select_option("5 min")
+        await timer.async_select_option("0.5 h")
+        self.assertEqual((self.c.program.preset, self.c.program.period, self.c.program.on_minutes, self.c.program.timer_minutes), ("cyclic", 30, 5, 30))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.TimerHours(self.c).native_value, .5)
+        self.assertNotIn("60 min", heating.options)
+        with self.assertRaises(RuntimeError):
+            await heating.async_select_option("60 min")
+        await self.c.set_minutes("period", 43)
+        self.assertEqual(period.current_option, "43 min")
+        self.assertIn("43 min", period.options)
+        await self.c.timer(True)
+        deadline = self.c.program.deadline
+        await timer.async_select_option("2 h")
+        self.assertEqual(self.c.program.deadline, deadline)
+        self.assertEqual(self.c.program.timer_minutes, 120)
 
     async def test_timer_number_hours_preserves_unique_id(self):
         self.entry.title = "Room"

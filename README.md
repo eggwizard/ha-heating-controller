@@ -4,7 +4,7 @@
 
 A Home Assistant virtual heating helper that adds cyclic heating and a shutdown timer to an existing heat-only climate entity. It is intended for systems such as hydronic underfloor heating where users want scheduled heating windows.
 
-**Early preview (v0.1.5).** Helper setup, cyclic heating and a timer started during an active cycle were exercised with COMMAX IoT. The final shutdown and physical valve operation have not yet been independently verified. The current version has automated policy and mocked Home Assistant tests; full live operation, HACS installation, and compatibility with other climate integrations remain to be validated.
+**Early preview (v0.2.0).** Helper setup, cyclic heating and a timer started during an active cycle were exercised with COMMAX IoT. The final shutdown and physical valve operation have not yet been independently verified. The current version has automated policy and mocked Home Assistant tests; full live operation, HACS installation, and compatibility with other climate integrations remain to be validated.
 
 ## Features
 
@@ -14,6 +14,7 @@ A Home Assistant virtual heating helper that adds cyclic heating and a shutdown 
 - Remaining phase/timer time, scheduled shutdown timestamp, translated controller status and stop button.
 - Persisted program and deadline, state reconciliation, limited command retries.
 - Four state-aware entity pictures for off, normal heat, cyclic heat and cyclic rest.
+- Optional integrated dashboard card and opt-in voice-assistant select entities.
 - No MQTT, separate daemon, device-specific protocol, or extra Python packages.
 
 | Off | Normal heat | Cyclic heat | Cyclic rest |
@@ -72,6 +73,31 @@ show_entity_picture: true
 
 Replace the example with the actual virtual climate ID.
 
+## Optional dashboard card (v0.2.0)
+
+After updating and restarting HA, enable Advanced mode in your HA profile if necessary. In Settings → Dashboards → menu → Resources, add the following resource as a **JavaScript module**:
+
+```
+/heating_controller/frontend/heating-controller-card.js?v=0.2.0
+```
+
+Refresh the browser. Add the **Heating Controller** card using the card picker, or use YAML:
+
+```yaml
+type: custom:heating-controller-card
+entity: climate.bedroom_virtual_heating
+```
+
+Choose the virtual climate, not the original thermostat. The card finds related controls automatically, including renamed entities. The standard entities and dashboard remain usable without this card. On a future update, change the resource version query to refresh the cached script. No dashboard or resource is changed automatically.
+
+The optional card is translated in English and Korean and uses the HA theme. It displays source-reported state, not measured heat delivery. Its controls use standard HA services; timer duration changes affect the next timer, not an active deadline.
+
+## Optional Google Home controls
+
+The existing Home Assistant Google Assistant / Home Assistant Cloud integration supports climate, switch and select entities. Native number controls and arbitrary climate presets are not reliably exposed as thermostat functions. Enable the disabled-by-default **Heating mode options**, **Cycle period options**, **Heating time options**, and **Timer duration options** select entities from the virtual device only if you need them. In HA's voice assistant exposure settings, expose the virtual climate, shutdown timer switch, and desired selects. Keep the original climate enabled but avoid exposing duplicate controls. Sync devices after adding controls; choices are discrete, and may require resync after changes to the available options.
+
+These selects use the same scheduler and validation as the number/preset controls. Setting duration only changes the next timer. Turning the shutdown timer on starts or preserves heating and sets a deadline; turning it off cancels only the timer before expiry. The virtual climate Off stops both. Google Home app controls, voice phrases, and device sync still need real-world validation; availability depends on your existing Google Home connection. No new Google credentials or cloud integration are included.
+
 ## Limits and safety
 
 - Adding the helper does not send a heating command. It acts on explicit user requests and managed programs.
@@ -89,13 +115,18 @@ See the [Korean guide](README.ko.md) for detailed migration, recovery and field 
 ```sh
 python -m unittest discover -s tests -v
 python -m compileall -q custom_components
+# Optional browser tests
+python -m pip install playwright==1.62.0
+python -m playwright install chromium
+python tests/frontend_browser.py
 ```
 
 - `scheduler.py`: pure timing and policy logic.
 - `controller.py`: state reconciliation, serialized commands, persistence and retries.
-- `climate.py`, `number.py`, `switch.py`, `sensor.py`, `button.py`: Home Assistant entities.
+- `climate.py`, `number.py`, `select.py`, `switch.py`, `sensor.py`, `button.py`: Home Assistant entities.
 - `config_flow.py`: configuration and source validation.
 - `presentation.py`: state pictures only.
+- `frontend/heating-controller-card.js`: optional UI only, no scheduling policy.
 - `tests/`: scheduler and mocked HA controller tests.
 
 See [CHANGELOG](CHANGELOG.md). Please report issues with redacted logs and the HA and integration versions, without private entity IDs, credentials or installation details.

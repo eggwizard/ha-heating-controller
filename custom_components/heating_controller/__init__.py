@@ -8,15 +8,22 @@ from .const import PLATFORMS
 from .controller import Controller
 from .presentation import ICON_RESOURCE_PATH
 
+CARD_RESOURCE_PATH = "/heating_controller/frontend/heating-controller-card.js"
+
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-    """Register only the public, versioned icon assets once per HA process."""
+    """Serve bundled static assets; user opts into loading the dashboard card."""
     await hass.http.async_register_static_paths([
         StaticPathConfig(
             ICON_RESOURCE_PATH,
             str(Path(__file__).parent / "state_icons"),
             True,
-        )
+        ),
+        StaticPathConfig(
+            CARD_RESOURCE_PATH,
+            str(Path(__file__).parent / "frontend" / "heating-controller-card.js"),
+            False,
+        ),
     ])
     return True
 

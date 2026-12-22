@@ -3,6 +3,8 @@ import time
 
 from homeassistant.components.climate import ClimateEntity, ClimateEntityFeature, HVACMode, HVACAction
 from homeassistant.const import ATTR_TEMPERATURE
+from homeassistant.helpers import entity_registry as er
+from .const import DOMAIN
 from .entity import ControllerEntity
 from .controller import numeric
 from .presentation import state_picture
@@ -82,12 +84,27 @@ class VirtualClimate(ControllerEntity, ClimateEntity):
     @property
     def extra_state_attributes(self):
         c = self.controller
+        # Resolve by registry unique ID, not the device name or entity ID
+        # suffix. Users can rename individual controls without breaking cards.
+        registry = er.async_get(c.hass)
+        controls = {}
+        for domain, keys in (
+            ("number", ("period", "on_minutes", "timer_minutes")),
+            ("switch", ("timer",)),
+            ("sensor", ("phase", "status", "phase_remaining", "timer_remaining", "timer_end")),
+            ("button", ("stop",)),
+        ):
+            for key in keys:
+                entity_id = registry.async_get_entity_id(domain, DOMAIN, f"{c.entry.entry_id}_{key}")
+                if entity_id:
+                    controls[key] = entity_id
         return {
             "source_entity": c.source_id,
             "source_hvac_mode": c.actual,
             "managed": c.program.mode is not None,
             "controller_status": c.status,
             "command_error": c.error,
+            "controller_entities": controls,
         }
 
     async def async_set_hvac_mode(self, hvac_mode):

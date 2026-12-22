@@ -78,6 +78,24 @@
           "command_failed": "명령 실패"
         }
       }
+    },
+    "select": {
+      "voice_preset": {
+        "name": "난방 방식 선택",
+        "state": {
+          "normal": "일반 난방",
+          "cyclic": "주기난방"
+        }
+      },
+      "voice_period": {
+        "name": "반복 주기 선택"
+      },
+      "voice_on_minutes": {
+        "name": "난방 시간 선택"
+      },
+      "voice_timer_minutes": {
+        "name": "타이머 시간 선택"
+      }
     }
   }
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.0 — Dashboard and optional voice controls
+
+- Added an optional mobile-friendly Lovelace card with temperature, heating mode, cycle settings, phase, shutdown timer and scheduled deadline.
+- Added opt-in select entities for Google Home and other supported voice assistants. Existing climate, number and switch entities remain authoritative.
+- The card discovers sibling controls from the virtual climate registry mapping, including renamed entities. No automatic dashboard modifications.
+- Added browser smoke tests for layout, state display and service requests; real HA frontend and Google Home verification remain pending.
+
 ## v0.1.5 — Timer reliability and usability
 
 - Fixed a shutdown timer race: cancelling at or after its deadline now preserves the shutdown intent, even when the next reconciliation has not run yet.
