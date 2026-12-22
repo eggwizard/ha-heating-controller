@@ -50,7 +50,7 @@ class CardBrowserTest(unittest.TestCase):
         self.page.on("pageerror", lambda error: self.errors.append(str(error)))
         self.page.set_content("<style>body{margin:8px;font:16px system-ui;color:#222} heating-controller-card{display:block;max-width:450px} </style>")
         self.page.add_script_tag(path=str(CARD), type="module")
-        self.page.wait_for_function("customElements.get('heating-controller-card')")
+        self.page.wait_for_function("() => !!customElements.get('heating-controller-card')")
         self.page.evaluate("() => {" + FIXTURE + "}")
         self.card = self.page.locator("heating-controller-card")
     def tearDown(self):
