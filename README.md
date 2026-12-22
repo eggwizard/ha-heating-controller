@@ -1,0 +1,102 @@
+# Heating Controller
+
+[한국어](README.ko.md)
+
+A Home Assistant virtual heating helper that adds cyclic heating and a shutdown timer to an existing heat-only climate entity. It is intended for systems such as hydronic underfloor heating where users want scheduled heating windows.
+
+**Early preview (v0.1.4).** The initial helper setup and start of cyclic heating were exercised with COMMAX IoT. The current version has automated policy and mocked Home Assistant tests; full live operation, HACS installation, and compatibility with other climate integrations remain to be validated.
+
+## Features
+
+- Normal heating and cyclic heating presets.
+- Configurable cycle period (default 60 min) and heating window (default 10 min).
+- Independent shutdown timer, 0.5–24 hours in 0.5-hour increments (default 2 hours).
+- Remaining phase/timer time, controller status and stop button.
+- Persisted program and deadline, state reconciliation, limited command retries.
+- Four state-aware entity pictures for off, normal heat, cyclic heat and cyclic rest.
+- No MQTT, separate daemon, device-specific protocol, or extra Python packages.
+
+| Off | Normal heat | Cyclic heat | Cyclic rest |
+|:--:|:--:|:--:|:--:|
+| ![Off](custom_components/heating_controller/state_icons/off.png) | ![Heat](custom_components/heating_controller/state_icons/heat.png) | ![Cyclic heat](custom_components/heating_controller/state_icons/cycle_heat.png) | ![Cyclic rest](custom_components/heating_controller/state_icons/cycle_rest.png) |
+
+The orange floor and circular arrow indicate an active cyclic program during its resting phase. Heat-wave color reflects the source entity's reported HVAC mode, not measured floor temperature or valve position.
+
+## Requirements
+
+- Home Assistant Core 2026.12.0 or later (initial compatibility target; not a broad tested version matrix).
+- An available heat-only climate entity supporting `off` and `heat` and target temperature. The underlying integration must support `climate.set_temperature` with `hvac_mode: heat`.
+- Keep the source integration enabled. No vendor credentials are required by this helper.
+
+## Installation
+
+Back up Home Assistant first. Stop any existing virtual heating program and verify the physical heater is off before replacing or removing the integration.
+
+### HACS custom repository
+
+1. Open HACS → menu → Custom repositories.
+2. Add `https://github.com/eggwizard/ha-heating-controller`, category **Integration**.
+3. Download Heating Controller. Select a pre-release if testing a preview.
+4. Restart Home Assistant.
+5. Open Settings → Devices & services → Helpers → Create helper → **Heating Controller**.
+6. Choose a name, an existing heat-only climate entity (for example, `climate.bedroom`), and a target temperature.
+
+This repository is not listed in the default HACS catalog. HACS installation remains a field-validation task. Existing manually installed helpers should not be deleted when updating.
+
+### Manual installation
+
+Copy the repository's `custom_components/heating_controller/` directory into your Home Assistant configuration directory under `custom_components/`. Restart Home Assistant and create a helper as above. No Docker changes are required.
+
+## Operation
+
+| Control | Purpose |
+|---|---|
+| Virtual climate | Select Heat or Off, target temperature, normal or cyclic preset |
+| Cycle period | Total cycle length, 10–1440 min |
+| Heating time | Heating window, 1 min up to cycle length |
+| Timer duration | Next shutdown timer, in hours |
+| Shutdown timer | Start heating (or keep its current program) and schedule shutdown; switching it off cancels only the timer |
+| Stop heating | Cancel the timer/program and request Off |
+| Status and remaining time | Observe reconciliation, phase and time remaining |
+
+A 60-minute cycle with a 10-minute heating window allows the underlying thermostat to heat for 10 minutes, then requests Off for 50 minutes. The thermostat continues to regulate its own temperature; a heating window is not proof of active heat delivery. Changing the timer duration does not change an already active deadline.
+
+For state-specific icons on a standard Tile card:
+
+```yaml
+type: tile
+entity: climate.bedroom_virtual_heating
+show_entity_picture: true
+```
+
+Replace the example with the actual virtual climate ID.
+
+## Limits and safety
+
+- Adding the helper does not send a heating command. It acts on explicit user requests and managed programs.
+- This is a scheduling layer, not a hardware thermostat, safety cutoff, or overheat protection.
+- When HA, a cloud integration, or the device is unavailable, even a shutdown command may not reach the heater. Keep the source thermostat and safety limits enabled, and verify physical operation.
+- On restart the program reconciles against the current time, prioritizing an expired shutdown deadline; it does not replay all missed transitions.
+- A stable external mode change can relinquish a managed program. Changes during command delays or transition boundaries may not be distinguishable.
+- An acknowledged HA state may be optimistic. Verify actual operation during initial tests.
+- Test one room while present before wider use. Stop heating and verify the source is off before unloading or removing this integration.
+
+See the [Korean guide](README.ko.md) for detailed migration, recovery and field validation steps.
+
+## Development
+
+```sh
+python -m unittest discover -s tests -v
+python -m compileall -q custom_components
+```
+
+- `scheduler.py`: pure timing and policy logic.
+- `controller.py`: state reconciliation, serialized commands, persistence and retries.
+- `climate.py`, `number.py`, `switch.py`, `sensor.py`, `button.py`: Home Assistant entities.
+- `config_flow.py`: configuration and source validation.
+- `presentation.py`: state pictures only.
+- `tests/`: scheduler and mocked HA controller tests.
+
+See [CHANGELOG](CHANGELOG.md). Please report issues with redacted logs and the HA and integration versions, without private entity IDs, credentials or installation details.
+
+License: [MIT](LICENSE).
