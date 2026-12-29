@@ -13,7 +13,7 @@ from homeassistant.helpers.storage import Store
 
 from .const import (
     DOMAIN, CONF_SOURCE, CONF_TARGET, TICK_SECONDS, RETRY_SECONDS,
-    COMMAND_TIMEOUT, OVERRIDE_CONFIRM_SECONDS,
+    COMMAND_TIMEOUT, OVERRIDE_CONFIRM_SECONDS, SHUTDOWN_CONFIRM_SECONDS,
 )
 from .scheduler import Program, next_command
 
@@ -51,6 +51,10 @@ class Controller:
         self.override_report = None
         self.override_reason = None
         self.off_guard_until = 0.0
+        # A completed service call or a single optimistic OFF report is not
+        # enough to relinquish a stop. Program.mode == "off" persists the
+        # intent; these transient confirmation clocks restart after reload.
+        self.reset_shutdown()
         self.stable = None
         self.status = "manual"
         self.error = None
@@ -138,6 +142,80 @@ class Controller:
         self.override_since = 0.0
         self.override_report = None
 
+    def reset_shutdown(self):
+        self.shutdown_sent = False
+        self.shutdown_last_attempt = None
+        self.shutdown_off_since = None
+
+    async def expire_timer(self, now):
+        if not self.program.expire(now):
+            return False
+        self.clear_override_check()
+        self.reset_shutdown()
+        self.stable = None
+        await self.save()
+        _LOGGER.info("%s: shutdown timer expired; confirming OFF", self.source_id)
+        return True
+
+    async def reconcile_shutdown(self):
+        """Keep the persisted OFF intent until an explicit OFF has settled."""
+        self.stable = None
+        if not self.available:
+            self.shutdown_sent = False
+            self.shutdown_off_since = None
+            self.status = "unavailable"
+            return
+
+        now = time.monotonic()
+        if self.shutdown_sent and self.actual == "off":
+            if not self.failure_latched:
+                self.error = None
+            if self.shutdown_off_since is None:
+                self.shutdown_off_since = now
+            if now - self.shutdown_off_since < SHUTDOWN_CONFIRM_SECONDS:
+                self.status = "waiting_confirmation"
+                return
+            # Release only after a full uninterrupted OFF observation window.
+            # A failed storage write must not discard the shutdown intent.
+            self.program.release()
+            try:
+                await self.save()
+            except Exception:
+                self.program.stop()
+                raise
+            self.pending = None
+            self.attempt_count = 0
+            self.off_guard_until = 0.0
+            self.reset_shutdown()
+            if not self.failure_latched:
+                self.error = None
+            self.status = "heat_failed_stopped" if self.failure_latched else "manual"
+            _LOGGER.info("%s: shutdown OFF confirmed; control released", self.source_id)
+            return
+
+        # A late HEAT report or unavailable source restarts confirmation.
+        # Always send an explicit OFF on entry, even in a resting window.
+        self.shutdown_off_since = None
+        if (
+            self.shutdown_last_attempt is not None
+            and now - self.shutdown_last_attempt < RETRY_SECONDS
+        ):
+            self.status = "waiting_confirmation"
+            return
+        if self.shutdown_last_attempt is not None:
+            if not self.failure_latched:
+                self.error = "not_confirmed"
+            _LOGGER.warning("%s: shutdown OFF not confirmed; retrying", self.source_id)
+        self.shutdown_sent = False
+        self.shutdown_last_attempt = now
+        self.pending = ("off", "set_hvac_mode", (("hvac_mode", "off"),))
+        self.last_attempt = now
+        self.status = "waiting_confirmation"
+        if await self.send_command("set_hvac_mode", {"hvac_mode": "off"}):
+            self.shutdown_sent = True
+            if self.actual == "off":
+                self.shutdown_off_since = time.monotonic()
+
     async def check_override(self, desired, actual, actual_target, tolerance):
         """Return True while control must be withheld or has been released."""
         if self.override_expected is None:
@@ -170,6 +248,10 @@ class Controller:
 
         # Do not let a phase boundary silently authorize heating after a
         # possible manual OFF (or suppress a possible manual HEAT).
+        # A deadline may have elapsed while saving the conflict check.
+        # Do not release a now-expired program as an external override.
+        if self.program.deadline is not None and time.time() >= self.program.deadline:
+            return True
         if desired != expected or elapsed >= OVERRIDE_CONFIRM_SECONDS:
             if desired != expected:
                 reason = "phase_changed_during_check"
@@ -258,6 +340,8 @@ class Controller:
                 self.program = Program(**previous)
                 self.override_expected, self.override_since, self.override_report = previous_check
                 raise
+            if previous["mode"] != self.program.mode:
+                self.reset_shutdown()
             # A new user command can supersede a previous desired state.
             # Keep existing retry timestamp to avoid back-to-back bus writes.
             self.stable = None
@@ -343,10 +427,11 @@ class Controller:
 
     async def reconcile(self):
         now = time.time()
-        if self.program.expire(now):
-            self.clear_override_check()
-            await self.save()
-            self.stable = None
+        await self.expire_timer(now)
+        if self.program.mode == "off":
+            await self.reconcile_shutdown()
+            return
+        self.reset_shutdown()
         desired = self.program.desired(now)
         if desired is None:
             self.clear_override_check()
@@ -368,11 +453,17 @@ class Controller:
             self.clear_override_check()
             self.stable = None
             await self.save()
-            desired = "off"
+            await self.reconcile_shutdown()
+            return
         tolerance = self.temp_step / 10
         # Explicit stop and an expired timer bypass conflict observation.
-        if self.program.mode == "heat" and await self.check_override(desired, actual, actual_target, tolerance):
-            return
+        if self.program.mode == "heat":
+            checking = await self.check_override(desired, actual, actual_target, tolerance)
+            if await self.expire_timer(time.time()):
+                await self.reconcile_shutdown()
+                return
+            if checking:
+                return
         command = next_command(desired, target, actual, actual_target, tolerance)
         # A prior HEAT request may still arrive even if OFF is observed now.
         # Supersede it explicitly and keep an OFF confirmation guard.
@@ -400,11 +491,6 @@ class Controller:
             self.stable = (desired, actual)
             self.status = "matched"
             self.off_guard_until = 0.0
-            if self.program.mode == "off":
-                self.program.release()
-                await self.save()
-                self.stable = None
-                self.status = "heat_failed_stopped" if self.failure_latched else "manual"
             return
 
         self.stable = None
@@ -430,9 +516,20 @@ class Controller:
             return
         if self.attempt_count > 1 and not self.failure_latched:
             self.error = "not_confirmed"
+        # Recheck the absolute deadline immediately before issuing HEAT.
+        if desired == "heat" and await self.expire_timer(time.time()):
+            await self.reconcile_shutdown()
+            return
         self.pending = key
         self.last_attempt = time.monotonic()
         self.status = "waiting_confirmation"
+        await self.send_command(service, data)
+        # A blocking service may outlast the deadline. Reconcile again
+        # immediately instead of waiting for the periodic tick.
+        if await self.expire_timer(time.time()):
+            await self.reconcile_shutdown()
+
+    async def send_command(self, service, data):
         try:
             async with asyncio.timeout(COMMAND_TIMEOUT):
                 await self.hass.services.async_call(
@@ -443,3 +540,5 @@ class Controller:
                 self.error = "command_failed"
             self.status = "command_failed"
             _LOGGER.warning("Heating command failed for %s: %s", self.source_id, type(exc).__name__)
+            return False
+        return True
