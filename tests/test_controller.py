@@ -394,6 +394,204 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls[-1][2]["hvac_mode"], "off")
         self.assertEqual(new.display_mode, "heat")
 
+    async def test_shutdown_five_seconds_into_next_cycle_resists_late_heat(self):
+        # 2026-12-29 incident: 30 minute cycle, seven minute heating window,
+        # next cycle matched five seconds before the timer expired.
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            await self.c.set_preset("cyclic")
+            await self.c.set_minutes("period", 30)
+            await self.c.set_minutes("on_minutes", 7)
+            await self.c.set_minutes("timer_minutes", 30)
+            await self.c.set_target(25)
+            await self.c.set_mode("heat")
+            anchor = self.c.program.anchor
+            await self.c.reconcile()
+            await self.c.reconcile()
+            clock.now += 5
+            await self.c.timer(True)
+            self.assertEqual(self.c.program.deadline, anchor + 1805)
+            clock.now = anchor + 420
+            await self.c.reconcile()
+            await self.c.reconcile()
+            clock.now = anchor + 1800
+            await self.c.reconcile()
+            await self.c.reconcile()
+            self.assertEqual(self.c.status, "matched")
+            self.assertIsNone(self.c.pending)
+            clock.now += 5
+            await self.c.reconcile()
+            await self.c.reconcile()
+            self.assertEqual(self.c.program.mode, "off")
+            self.assertEqual(self.c.status, "waiting_confirmation")
+            self.assertIsNone(self.c.program.deadline)
+            self.assertEqual(self.c.store.data["mode"], "off")
+            # The optimistic OFF is followed by delayed HEAT.
+            clock.now += 10
+            self.reported("heat", 25, clock)
+            await self.c.reconcile()
+            self.assertEqual(self.c.display_mode, "off")
+            self.assertEqual(self.c.program.mode, "off")
+            self.assertEqual(len(self.calls), 4)
+            clock.now += 35
+            await self.c.reconcile()
+            self.assertEqual(self.calls[-1][2]["hvac_mode"], "off")
+            self.assertEqual(len(self.calls), 5)
+            await self.c.reconcile()
+            clock.now += 59
+            await self.c.reconcile()
+            self.assertEqual(self.c.program.mode, "off")
+            clock.now += 1
+            await self.c.reconcile()
+            self.assertIsNone(self.c.program.mode)
+            self.assertIsNone(self.c.store.data["mode"])
+            self.assertEqual(self.c.target, 25)
+            # After confirmation, genuine manual heating is respected.
+            self.reported("heat", 24, clock)
+            await self.c.reconcile()
+            self.assertEqual(self.c.display_mode, "heat")
+            self.assertEqual(len(self.calls), 5)
+
+    async def test_expiry_at_cycle_boundary_explicitly_sends_off_while_resting(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            anchor, _ = await self.start_test_cycle(clock)
+            clock.now = anchor + 300
+            await self.c.reconcile()
+            await self.c.reconcile()
+            self.c.program.deadline = anchor + 1800
+            clock.now = self.c.program.deadline
+            await self.c.reconcile()
+            self.assertEqual([call[2]["hvac_mode"] for call in self.calls], ["heat", "off", "off"])
+            self.assertEqual(self.c.program.mode, "off")
+            await self.c.reconcile()
+            clock.now += 60
+            await self.c.reconcile()
+            self.assertIsNone(self.c.program.mode)
+
+    async def test_deadline_elapsed_during_blocking_heat_call_stops_immediately(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            await self.c.timer(True)
+            self.c.program.deadline = clock.now + 5
+            original_call = self.hass.services.async_call
+
+            async def slow_call(domain, service, data, blocking):
+                if data.get("hvac_mode") == "heat":
+                    clock.now += 6
+                await original_call(domain, service, data, blocking)
+
+            self.hass.services.async_call = slow_call
+            await self.c.reconcile()
+            self.assertEqual([call[2]["hvac_mode"] for call in self.calls], ["heat", "off"])
+            self.assertEqual(self.c.actual, "off")
+            self.assertEqual(self.c.store.data["mode"], "off")
+
+    async def test_shutdown_reload_reasserts_off_and_loses_no_intent(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            await self.c.timer(True)
+            await self.c.reconcile()
+            await self.c.reconcile()
+            clock.now = self.c.program.deadline
+            await self.c.reconcile()
+            clock.now += 40
+            restored = self.Controller(self.hass, self.entry)
+            restored.store.data = self.c.store.data
+            await restored.load()
+            await restored.reconcile()
+            self.assertEqual([call[2]["hvac_mode"] for call in self.calls], ["heat", "off", "off"])
+            clock.now += 20
+            await restored.reconcile()
+            self.assertEqual(restored.program.mode, "off")
+            clock.now += 40
+            await restored.reconcile()
+            self.assertIsNone(restored.program.mode)
+
+    async def test_shutdown_unavailable_restarts_confirmation(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            await self.c.set_mode("off")
+            await self.c.reconcile()
+            clock.now += 59
+            self.reported("unavailable", 5, clock)
+            await self.c.reconcile()
+            clock.now += 1
+            self.reported("off", 25, clock)
+            await self.c.reconcile()
+            self.assertEqual(len(self.calls), 2)
+            self.assertEqual(self.c.program.mode, "off")
+            clock.now += 60
+            await self.c.reconcile()
+            self.assertIsNone(self.c.program.mode)
+
+    async def test_shutdown_failed_off_request_not_confirmed_by_cached_off(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            await self.c.set_mode("off")
+            self.hass.services.fail = True
+            with self.assertLogs(level="WARNING"):
+                await self.c.reconcile()
+            self.assertEqual(self.c.status, "command_failed")
+            clock.now += 20
+            await self.c.reconcile()
+            self.assertEqual(len(self.calls), 1)
+            self.assertEqual(self.c.program.mode, "off")
+            self.hass.services.fail = False
+            clock.now += 25
+            await self.c.reconcile()
+            self.assertEqual(len(self.calls), 2)
+            clock.now += 60
+            await self.c.reconcile()
+            self.assertIsNone(self.c.program.mode)
+
+    async def test_shutdown_unconfirmed_off_retries_without_releasing(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            self.reported("heat", 25, clock)
+            self.hass.services.apply = False
+            await self.c.set_mode("off")
+            await self.c.reconcile()
+            clock.now += 44
+            await self.c.reconcile()
+            self.assertEqual(len(self.calls), 1)
+            clock.now += 1
+            with self.assertLogs(level="WARNING"):
+                await self.c.reconcile()
+            self.assertEqual(len(self.calls), 2)
+            self.assertEqual(self.c.error, "not_confirmed")
+            self.assertEqual(self.c.store.data["mode"], "off")
+            self.reported("off", 25, clock)
+            await self.c.reconcile()
+            clock.now += 60
+            await self.c.reconcile()
+            self.assertIsNone(self.c.program.mode)
+            self.assertIsNone(self.c.error)
+
+    async def test_explicit_heat_supersedes_shutdown_confirmation(self):
+        clock = types.SimpleNamespace(now=10000)
+        fake_time = types.SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now)
+        with patch(f"{PKG}.controller.time", fake_time):
+            await self.c.set_mode("off")
+            await self.c.reconcile()
+            clock.now += 45
+            await self.c.set_mode("heat")
+            await self.c.reconcile()
+            await self.c.reconcile()
+            self.assertEqual(self.c.program.mode, "heat")
+            self.assertEqual(self.c.actual, "heat")
+            self.assertEqual(self.c.status, "matched")
+            clock.now += 60
+            await self.c.reconcile()
+            self.assertEqual([call[2]["hvac_mode"] for call in self.calls], ["off", "heat"])
+
     async def test_expired_timer_while_offline_persist_and_stop_after_return(self):
         await self.c.timer(True)
         await self.c.reconcile()
@@ -408,6 +606,9 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         await self.c.reconcile()
         self.assertEqual(self.calls[-1][2]["hvac_mode"], "off")
         await self.c.reconcile()
+        self.assertEqual(self.c.program.mode, "off")
+        with patch(f"{PKG}.controller.time.monotonic", return_value=self.c.shutdown_off_since + 60):
+            await self.c.reconcile()
         self.assertIsNone(self.c.program.mode)
 
     async def test_cyclic_timer_cancel_after_expiry_cannot_restart_cycle(self):
@@ -433,7 +634,7 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
             await self.c.reconcile()
             self.assertEqual(self.c.actual, "off")
             self.assertIsNone(self.c.program.mode)
-            self.assertEqual([call[2]["hvac_mode"] for call in self.calls], ["heat", "off"])
+            self.assertEqual([call[2]["hvac_mode"] for call in self.calls], ["heat", "off", "off"])
 
     async def test_timer_cancel_at_expiry_persists_stop_even_if_source_unavailable(self):
         clock = types.SimpleNamespace(now=10000)
@@ -454,6 +655,9 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
             await restored.reconcile()
             await restored.reconcile()
             self.assertEqual(restored.actual, "off")
+            self.assertEqual(restored.program.mode, "off")
+            clock.now += 60
+            await restored.reconcile()
             self.assertIsNone(restored.program.mode)
 
     async def test_unavailable_never_sends_heat_or_initiates_timer(self):
@@ -648,6 +852,9 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
             await self.c.reconcile()
             await self.c.reconcile()
             self.assertEqual(self.c.actual, "off")
+            self.assertEqual(self.c.program.mode, "off")
+            clock.now += 60
+            await self.c.reconcile()
             self.assertIsNone(self.c.program.mode)
             self.assertIsNone(self.c.override_expected)
             self.assertEqual(len(self.calls), 3)
@@ -722,8 +929,8 @@ class ControllerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(self.c.program.mode)
         await self.c.reconcile()
         self.assertEqual(self.c.program.mode, "off")
-        self.c.off_guard_until = 0
-        await self.c.reconcile()
+        with patch(f"{PKG}.controller.time.monotonic", return_value=self.c.shutdown_off_since + 60):
+            await self.c.reconcile()
         self.assertIsNone(self.c.program.mode)
 
     async def test_never_uses_off_target_to_overwrite_desired_target(self):

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.4 — Confirm shutdown across cycle boundaries
+
+- Prioritize timer expiry before HEAT commands and after long-running service calls.
+- Persist OFF intent for timer expiry and explicit stop, even if the source already reports OFF. Require 60 seconds of observed OFF before releasing control; retry on reversal or source recovery at a bounded 45-second interval. Restore pending shutdown on reload.
+- Add regression coverage for expiry just after a matched next heating window, simultaneous phase/timer boundaries, delayed HEAT, unconfirmed commands, restart and unavailable source. No entity ID or dashboard configuration changes. Real COMMAX valve behavior still requires field testing.
+
 ## v0.2.3 — Restore persistent dashboard card resources
 
 - Register the card in the actual Lovelace storage resource collection instead of the global frontend extra-module list. Recreate a missing resource and update an existing relative module in place with the installed version.
